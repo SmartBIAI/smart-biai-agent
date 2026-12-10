@@ -60,6 +60,29 @@ test('video validation follows each model capability rather than its name', () =
   assert.throws(() => validateVideoReferences([{ type: 'audio', url: 'https://example.com/a.mp3' }], models[0], '9:16'));
 });
 
+test('V7 models use the upstream identifiers and their own generation limits', () => {
+  const base = { prompt: '竖屏产品宣传视频', ratio: '9:16', resolution: '1080p', duration: 15, audio: true };
+  const short = models.find(model => model.id === 'seedance-2-0-v7-261209');
+  const long = models.find(model => model.id === 'seedance-2-5-v7-261209');
+  for (const model of [short, long]) {
+    const catalog = [model];
+    assert.equal(videoParameters({ ...base, model: model.id }, catalog, true).model, model.id);
+    assert.throws(() => videoParameters({ ...base, model: model.id, duration: -1 }, catalog));
+    assert.throws(() => videoParameters({ ...base, model: model.id, resolution: '4k' }, catalog));
+    assert.equal(model.lastFrame, false);
+    assert.throws(() => validateVideoReferences([{ type: 'audio', url: 'https://example.com/a.mp3' }], model, '9:16'));
+    assert.equal(interpret(`用 ${model.name} 生成15秒视频`).model, model.id);
+    assert.equal(interpret(`使用 ${model.id} 生成15秒视频`).model, model.id);
+  }
+  assert.throws(() => videoParameters({ ...base, model: short.id, duration: 30 }, models));
+  assert.equal(videoParameters({ ...base, model: long.id, duration: 30 }, models).duration, 30);
+  assert.deepEqual([short.maxReferences, long.maxReferences], [15, 50]);
+  const firstFrame = [{ type: 'image', url: 'https://example.com/frame.png', role: 'first_frame' }];
+  assert.doesNotThrow(() => validateVideoReferences(firstFrame, short, '9:16'));
+  assert.throws(() => validateVideoReferences(firstFrame, long, '9:16'));
+  assert.doesNotThrow(() => validateVideoReferences(firstFrame, long, 'adaptive'));
+});
+
 test('image and video instructions select separate flows', () => {
   assert.equal(interpret('生成两张图片').generate, false);
   assert.equal(interpret('生成两张图片').n, 2);

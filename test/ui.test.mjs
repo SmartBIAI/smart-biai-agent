@@ -120,7 +120,7 @@ test('video form shows all models and updates resolution and duration options', 
     document.querySelector('[data-action="prompt"][data-message*="产品视频"]').click();
     await until(() => document.querySelector('[data-form="generation"]'), 'video draft');
     let form = document.querySelector('[data-form="generation"]');
-    assert.equal(form.elements.model.options.length, 8);
+    assert.equal(form.elements.model.options.length, 10);
     assert.equal(form.elements.model.value, 'smartbiai-sd-2-0-mini-260619');
     ui.change(form.elements.model, 'smartbiai-sd-2-5-260719');
     form = document.querySelector('[data-form="generation"]');
@@ -135,6 +135,19 @@ test('video form shows all models and updates resolution and duration options', 
     assert.equal(form.elements.duration.value, '15');
     assert.ok(![...form.elements.duration.options].some(option => option.value === '-1'));
     assert.equal(form.elements.prompt.value.includes('马克杯'), true);
+    ui.change(form.elements.model, 'seedance-2-5-v7-261209');
+    form = document.querySelector('[data-form="generation"]');
+    assert.equal(form.elements.model.value, 'seedance-2-5-v7-261209');
+    assert.equal(form.elements.duration.options[form.elements.duration.options.length - 1].value, '30');
+    assert.deepEqual([...form.elements.resolution.options].map(option => option.value), ['480p', '720p', '1080p']);
+    assert.ok(![...form.elements.duration.options].some(option => option.value === '-1'));
+    ui.change(form.elements.duration, '30');
+    ui.change(form.elements.model, 'seedance-2-0-v7-261209');
+    form = document.querySelector('[data-form="generation"]');
+    assert.equal(form.elements.duration.value, '15');
+    assert.equal(form.elements.duration.options[form.elements.duration.options.length - 1].value, '15');
+    assert.ok(![...form.elements.duration.options].some(option => option.value === '-1'));
+    assert.equal(form.elements.model.options[form.elements.model.selectedIndex].textContent, 'Seedance2.0 V7');
   } finally { await ui.close(); }
 });
 

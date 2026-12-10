@@ -55,6 +55,14 @@ const discrete = {
   durations: Array.from({ length: 11 }, (_, i) => i + 5), supports_auto_duration: false, supports_last_frame: false,
   supports_audio_only: true, reference_roles: [], max_references: 12, max_video_audio_combined: 3, min_prompt_length: 10
 };
+const v7 = {
+  ...standard, resolutions: ['480p', '720p', '1080p'], durations: [],
+  supports_auto_duration: false, supports_last_frame: false, supports_audio_only: false,
+  supports_seed: false, supports_watermark: false, supports_web_search: false, supports_draft: false,
+  framed_requires_adaptive: false, prompt_optional_with_references: false, output_formats: ['mp4'], task_types: [],
+  max_video_audio_combined: 0, max_video_seconds: 15, max_audio_seconds: 15, metered_video: true,
+  image_max_mb: 30, video_max_mb: 200, audio_max_mb: 15
+};
 
 const list = value => Array.isArray(value) ? value.filter(item => typeof item === 'string' && item.length) : [];
 
@@ -94,7 +102,11 @@ export const models = [
     max_references: 50, max_images: 30, max_videos: 10, max_audios: 10, supports_audio_only: true, framed_requires_adaptive: true }],
   ['smartbiai-sd-2-5-flash-261115', 'Seedance2.5 Flash', { ...standard, max_duration: 30,
     max_references: 20, max_images: 10, max_videos: 5, max_audios: 5, supports_audio_only: true,
-    framed_requires_adaptive: true, prompt_optional_with_references: true }]
+    framed_requires_adaptive: true, prompt_optional_with_references: true }],
+  ['seedance-2-0-v7-261209', 'Seedance2.0 V7', v7],
+  ['seedance-2-5-v7-261209', 'Seedance2.5 V7', { ...v7, max_duration: 30,
+    max_references: 50, max_images: 30, max_videos: 10, max_audios: 10, max_video_seconds: 30, max_audio_seconds: 30,
+    framed_requires_adaptive: true }]
 ].map(([id, name, capabilities]) => normalizeModel({ id, name, media_type: 'video', capabilities }));
 
 const imageCapabilities = {
