@@ -199,6 +199,38 @@ test('subpath login serves assets, authorizes cookies and logs out without a bro
   assert.equal(publication.id, heldPublication.id);
   assert.equal(publication.title, '确认后的标题');
   assert.equal((await fetch(`${url}/automation.js`, { headers: auth })).status, 200);
+  assert.equal((await fetch(`${url}/content-operations.js`, { headers: auth })).status, 200);
+  const opsId=randomUUID();
+  let opsConversation={revision:0,chat:[],drafts:[]};
+  async function operation(message,tool,args){
+    const saved=await api(`conversations/${opsId}`,{revision:opsConversation.revision,chat:[...opsConversation.chat,{type:'user',text:message}],drafts:opsConversation.drafts});
+    const turn=await api('agent',{protocol:'agent.v1',turnId:randomUUID(),conversationId:opsId,revision:saved.revision,message,command:{tool,arguments:args}});
+    opsConversation=turn.conversation;return turn.conversation.chat.findLast(entry=>entry.operations).operations;
+  }
+  const confirmOperation=async(card,status=200)=>{
+    const result=await api('content/confirm',{conversationId:opsId,revision:opsConversation.revision,id:card.id,version:card.version,entity:card.entity},status);
+    if(status===200)opsConversation=result.conversation;
+    return result;
+  };
+  const projectPartial=await operation('先记录一个陶瓷杯产品项目。','prepare_project',{action:'create',changes:{name:'陶瓷杯项目'}});
+  assert.equal(projectPartial.ready,false);assert.equal((await api('projects')).length,0);await confirmOperation(projectPartial,400);
+  const projectReady=await operation('杯子使用陶瓷材质，品牌风格简约。','prepare_project',{action:'create',changes:{facts:'材质为陶瓷。',brand:'简约'}});
+  assert.equal(projectReady.id,projectPartial.id);assert.equal(projectReady.ready,true);
+  await confirmOperation(projectPartial,409);
+  const project=(await confirmOperation(projectReady)).record;
+  assert.equal((await api('projects')).length,1);
+  assert.equal((await confirmOperation(projectReady)).record.id,project.id);
+  const campaignPartial=await operation('根据这个项目做推广。','prepare_campaign',{action:'create',changes:{projectId:project.id,name:'两期内容运营',goal:'展示产品设计'}});
+  assert.equal(campaignPartial.ready,false);assert.equal((await api('campaigns')).length,0);
+  const campaignReady=await operation('面向两个已授权账号，每天一期，先人工审核，由 AI 制定主题。','prepare_campaign',{action:'create',generateSchedule:true,changes:{direction:'围绕产品资料创作，避免夸大宣传。',accountIds:boot.accounts.filter(item=>item.authStatus===20).map(item=>item.id),count:2,frequency:'daily',zone:'UTC',startsAt:utc(40),publishAt:utc(50).slice(11),policy:'review',maxCredits:100,totalCredits:350,video:{model:model.id}}});
+  assert.equal(campaignReady.id,campaignPartial.id);assert.equal(campaignReady.ready,true,campaignReady.issues.join(' '));assert.equal(campaignReady.proposal.entries.length,2);assert.equal(campaignReady.slots,4);
+  const campaign=(await confirmOperation(campaignReady)).record;assert.equal(campaign.enabled,false);assert.equal(campaign.totalSlots,4);assert.equal(campaign.executed,0);
+  const action=await operation('请启用该计划','prepare_campaign_action',{campaignId:campaign.id,action:'enable'});
+  assert.equal((await api(`campaigns/${campaign.id}`)).enabled,false,'agent cannot enable directly');
+  const enabled=(await confirmOperation(action)).record;assert.equal(enabled.enabled,true);assert.equal(enabled.executed,0);
+  const pause=await operation('暂停计划','prepare_campaign_action',{campaignId:campaign.id,action:'pause'});
+  assert.equal((await confirmOperation(pause)).record.enabled,false);
+  assert.equal((await fetch(`${url}/api/projects`,{headers:{...auth,'X-BIAI-Mode':'live'}}).then(r=>r.json())).length,0);
   const basic = { Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}` };
   assert.equal((await fetch(`${url}/api/bootstrap`, { headers: basic })).status, 200);
   assert.equal((await fetch(`${url}/api/bootstrap`, { headers: { ...basic, 'Sec-Fetch-Site': 'same-origin' } })).status, 401);
@@ -207,4 +239,5 @@ test('subpath login serves assets, authorizes cookies and logs out without a bro
   assert.match(logout.headers.get('set-cookie'), /Max-Age=0/);
   assert.equal((await fetch(`${url}/api/bootstrap`, { headers: auth })).status, 401);
   assert.equal((await fetch(`${url}/api/automation`, { headers: auth })).status, 401);
+  assert.equal((await fetch(`${url}/api/projects`, { headers: auth })).status, 401);
 });

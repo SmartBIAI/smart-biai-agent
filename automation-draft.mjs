@@ -4,7 +4,8 @@ import { wallTime } from './automation.mjs';
 const fields = {
   name: [80, '规则名称'], frequency: [10, '执行频率（单次、每天或每周）'], startsAt: [16, '首次生成日期和时刻'],
   publishAt: [5, '发布时间'], zone: [80, '时区'], policy: [10, '发布方式（人工审核或自动发布）'],
-  accountId: [19, '已授权的目标账号'], title: [100, '发布标题'], description: [1000, '视频描述']
+  accountId: [19, '已授权的目标账号'], title: [100, '发布标题'], description: [1000, '视频描述'],
+  contentMode: [10,'内容生成模式'], projectId:[36,'关联项目'], creativeBrief:[3000,'动态创作要求'], language:[120,'发布语言']
 };
 const videoFields = { model: [180, '视频模型'], prompt: [20000, '视频提示词'], ratio: [16, '画幅'], resolution: [20, '清晰度'] };
 
@@ -34,17 +35,23 @@ export function automationDraftChanges(changes) {
   return values;
 }
 
-export async function collectAutomationDraft(previous, changes, { zone, modelCatalog, findAccount, now = Date.now() }) {
+export async function collectAutomationDraft(previous, changes, { zone, modelCatalog, findAccount, findProject, now = Date.now() }) {
   const patch = automationDraftChanges(changes);
   const answers = { ...previous?.answers, ...patch, video: { ...previous?.answers?.video, ...patch.video } };
   const proposal = { ...answers, zone: answers.zone || zone, video: { audio: false, ...answers.video } };
   const missing = [];
-  for (const key of ['name', 'frequency', 'startsAt', 'publishAt', 'policy', 'accountId', 'title']) {
+  const dynamic = proposal.contentMode === 'dynamic';
+  for (const key of ['name', 'frequency', 'startsAt', 'publishAt', 'policy', 'accountId', ...(dynamic ? ['projectId','creativeBrief'] : ['title'])]) {
     if (!proposal[key]) missing.push(fields[key][1]);
   }
-  for (const key of ['model', 'prompt']) if (!proposal.video[key]) missing.push(videoFields[key][1]);
+  for (const key of dynamic ? ['model'] : ['model', 'prompt']) if (!proposal.video[key]) missing.push(videoFields[key][1]);
   if (proposal.maxCredits == null) missing.push('单次生成积分上限');
   const issues = [];
+  if (proposal.contentMode && !['fixed','dynamic'].includes(proposal.contentMode)) issues.push('请选择内容生成模式。');
+  let projectName;
+  if (dynamic && proposal.projectId && findProject) {
+    try { projectName=(await findProject(proposal.projectId)).name; } catch (error) { issues.push(error.message || '找不到关联项目。'); }
+  }
   if (proposal.frequency && !['once', 'daily', 'weekly'].includes(proposal.frequency)) issues.push('请选择单次、每天或每周。');
   if (proposal.policy && !['review', 'auto'].includes(proposal.policy)) issues.push('请选择人工审核或自动发布。');
   if (proposal.maxCredits != null && (proposal.maxCredits < 1 || proposal.maxCredits > 2_000_000_000)) issues.push('单次生成积分上限须为正整数，且不超过 20 亿。');
@@ -89,5 +96,5 @@ export async function collectAutomationDraft(previous, changes, { zone, modelCat
     }
   }
   return { kind: 'draft', id: previous?.id || randomUUID(), version: randomUUID(), answers, proposal,
-    modelName, accountName, missing, issues, ready: !missing.length && !issues.length };
+    modelName, accountName, projectName, missing, issues, ready: !missing.length && !issues.length };
 }

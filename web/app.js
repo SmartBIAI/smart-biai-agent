@@ -2,6 +2,7 @@ import { normalizeGenerationIntent } from './generation-models.js';
 import { accountCountry } from './account-properties.js';
 import { createAccountTagControls } from './account-tag-controls.js';
 import { createAutomationControls } from './automation.js';
+import { createContentControls } from './content-operations.js';
 
 const icons = {
   image: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m3 17 5-5 4 4 3-3 6 6"/>',
@@ -10,6 +11,8 @@ const icons = {
   accounts: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2"/>',
   tasks: '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4m8-4v4M3 10h18m-13 5h3"/>',
   automation: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2M7 2 4 5m13-3 3 3"/>',
+  projects: '<path d="M3 7h7l2 2h9v11H3zM3 7V4h8l2 3h8v2"/>',
+  campaigns: '<path d="M3 10v4h4l11 5V5L7 10zM7 14l2 6h4l-2-4M21 9v6"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M10 3h4l1 3 3 1 3 3v4l-3 3-3 1-1 3h-4l-1-3-3-1-3-3v-4l3-3 3-1z"/>',
   arrow: '<path d="M5 12h14m-5-5 5 5-5 5"/>',
   send: '<path d="M4 4l17 8-17 8 3-8-3-8zm3 8h14"/>',
@@ -27,7 +30,7 @@ const icons = {
 const icon = (name, size = 19) => `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round">${icons[name]}</svg>`;
 const appPath = new URL('.', import.meta.url).pathname;
 const conversationKey = appPath === '/' ? 'biai' : `biai:${appPath}`;
-const pages = { agent: 'BIAI Agent', accounts: '社媒账号', automation: '自动化任务', tasks: '发布任务', settings: '连接设置' };
+const pages = { agent: 'BIAI Agent', accounts: '社媒账号', projects: '项目管理', campaigns: '推广计划', automation: '自动化任务', tasks: '发布任务', settings: '连接设置' };
 const main = document.querySelector('#main');
 const navigation = document.querySelector('#navigation');
 const videoDialog = document.querySelector('#video-dialog');
@@ -67,6 +70,13 @@ const automationControls = createAutomationControls({ document, main, request, n
     } catch (error) { notify(error.message); }
   }
 });
+const contentControls=createContentControls({document,main,request,notify,escape:esc,formatDate:dateFormat,
+  context:()=>({page:state.page,mode:state.mode,accounts:state.accounts.map(account=>({...account,tags:accountTagControls.tagsFor(account)})),models:state.models,zone:defaultZone(),mayPublish}),
+  upload:async file=>{
+    if(!file.size||file.size>100*1024*1024)throw Error('请选择非空且不超过 100 MB 的文件。');
+    const response=await fetch(`${appPath}api/files`,{method:'POST',headers:{'Content-Type':'application/octet-stream','X-File-Name':encodeURIComponent(file.name)},body:file});
+    if(response.status===401)return loginRequired();const result=await response.json();if(!response.ok)throw Error(result.error||'素材上传失败。');return result;
+  }});
 const accountTagControls = createAccountTagControls({ document, request, notify, getMode: () => state.mode, getAccounts: () => state.accounts,
   changed: ({ reset = false, clearSearch = false, metadata = false } = {}) => {
     if (clearSearch) { state.accountSearch = ''; const search = document.querySelector('#account-search'); if (search) search.value = ''; }
@@ -85,7 +95,7 @@ const agentControls = new Map();
 function setAgentPending(pending) {
   state.agentPending=pending;
   if(pending){
-    for(const control of main.querySelectorAll('[data-form="generation"] input,[data-form="generation"] select,[data-form="generation"] textarea,[data-form="generation"] button,[data-form="image-generation"] input,[data-form="image-generation"] select,[data-form="image-generation"] textarea,[data-form="image-generation"] button,[data-form="publication"] input,[data-form="publication"] select,[data-form="publication"] textarea,[data-form="publication"] button')){
+    for(const control of main.querySelectorAll('[data-form="generation"] input,[data-form="generation"] select,[data-form="generation"] textarea,[data-form="generation"] button,[data-form="image-generation"] input,[data-form="image-generation"] select,[data-form="image-generation"] textarea,[data-form="image-generation"] button,[data-form="publication"] input,[data-form="publication"] select,[data-form="publication"] textarea,[data-form="publication"] button,[data-action="content-confirm"],[data-action="automation-confirm-draft"]')){
       if(!agentControls.has(control))agentControls.set(control,control.disabled);
       control.disabled=true;
     }
@@ -301,6 +311,7 @@ function navigate() {
   document.querySelector('#breadcrumb').textContent = pages[state.page];
   if (!state.loaded) return;
   if (state.page === 'automation') { automationControls.render(hash[1], hash[2]); return; }
+  if (['projects','campaigns'].includes(state.page)) { contentControls.render(state.page,hash[1]); return; }
   ({ agent: renderAgent, accounts: renderAccounts, tasks: renderTasks, settings: renderSettings })[state.page]();
 }
 
@@ -312,7 +323,9 @@ const prompts = [
   ['accounts', '查询社媒账号', '查看美国区 TikTok 账号', '查询美国区的 TikTok 账号'],
   ['video', '生成 AI 视频', '从一段描述创建视频', '生成一支 6 秒竖屏的陶瓷马克杯产品视频'],
   ['image', '生成 AI 图片', '创作产品图、海报或封面', '生成一张简洁的陶瓷马克杯产品海报'],
-  ['clock', '安排作品发布', '预览文案并选择发布时间', '生成一支 6 秒竖屏的陶瓷马克杯产品视频，明早 9 点发到品牌主号']
+  ['clock', '安排作品发布', '预览文案并选择发布时间', '生成一支 6 秒竖屏的陶瓷马克杯产品视频，明早 9 点发到品牌主号'],
+  ['projects','管理项目资料','从产品信息开始','帮我创建一个新的产品推广项目'],
+  ['campaigns','制定推广计划','配置账号、内容排期和自动化','请帮我根据项目资料制定一个推广计划']
 ];
 
 function renderAgent() {
@@ -485,16 +498,18 @@ function renderChat() {
   const box = document.querySelector('#chat-scroll');
   if (!box) return;
   if (!state.chat.length) {
-    box.innerHTML = `<div class="welcome"><div class="agent-symbol">${icon('agent', 30)}</div><h2>今天想做什么？</h2><p>从查找账号到确认发布，在同一个对话里完成。</p><div class="prompt-grid">${prompts.map(([symbol, title, detail, message]) => `<button class="prompt" data-action="prompt" data-message="${esc(message)}"><span class="prompt-icon">${icon(symbol)}</span><strong>${title}</strong><small>${detail}</small>${icon('arrow', 16)}</button>`).join('')}</div>${recentVideos()}</div>`;
+    box.innerHTML = `<div class="welcome"><div class="agent-symbol">${icon('agent', 30)}</div><h2>今天想做什么？</h2><p>从项目推广、账号查询到生成与发布，在同一个对话里完成。</p><div class="prompt-grid">${prompts.map(([symbol, title, detail, message]) => `<button class="prompt" data-action="prompt" data-prompt-kind="${symbol}" data-message="${esc(message)}"><span class="prompt-icon">${icon(symbol)}</span><strong>${title}</strong><small>${detail}</small>${icon('arrow', 16)}</button>`).join('')}</div>${recentVideos()}</div>`;
     return;
   }
   const latestAutomation = state.chat.findLast(item => ['draft','saved'].includes(item.automation?.kind));
+  const latestContent=Object.fromEntries(['project','campaign'].map(entity=>[entity,state.chat.findLast(item=>item.operations?.entity===entity&&['draft','action','saved'].includes(item.operations.kind))]));
   box.innerHTML = chatForDisplay().map(entry => {
     if (entry.type === 'user') return `<div class="message user"><div class="bubble">${esc(entry.text)}${attachmentList(entry.files)}</div><div class="avatar user-avatar">${icon('accounts', 17)}</div></div>`;
     if (entry.automation) {
       if (entry.automation.kind === 'draft' && latestAutomation !== entry) return '';
       return assistant(`<p>${esc(entry.text)}</p>${automationControls.renderAgentCard(entry.automation, state.chat.indexOf(entry), latestAutomation === entry)}`);
     }
+    if(entry.operations){const active=latestContent[entry.operations.entity]===entry;if(!active&&['draft','action'].includes(entry.operations.kind))return '';return assistant(`<p>${esc(entry.text)}</p>${contentControls.renderAgentCard(entry.operations,state.chat.indexOf(entry),active)}`);}
     if (entry.type === 'generation') return assistant(renderGenerationDraft(state.drafts.get(entry.id)));
     if (entry.type === 'result') return assistant(resultCard(entry.id, entry.intent));
     if (entry.type === 'image-generation') return assistant(renderImageDraft(state.drafts.get(entry.id)));
@@ -959,6 +974,21 @@ async function confirmAutomationDraft(index, control) {
   }
 }
 
+async function confirmContentDraft(index,control) {
+  const card=state.chat[index]?.operations;
+  if(!card||!['draft','action'].includes(card.kind)||!card.ready||state.formBusy||state.intentBusy||!state.conversation)return;
+  state.formBusy++;control.disabled=true;
+  try {
+    if(!await flushConversation())return;
+    const {id,revision}=state.conversation;
+    const result=await request('content/confirm',{conversationId:id,revision,id:card.id,version:card.version,entity:card.entity});
+    await applyAgentResponse({protocol:'agent.v1',conversation:result.conversation});renderChat();
+  }catch(error){
+    if(error.status===409){try{await applyAgentResponse({protocol:'agent.v1',conversation:await request(`conversations/${state.conversation.id}`)});renderChat();}catch{/* Keep the current draft. */}}
+    notify(error.message);
+  }finally{state.formBusy--;control.disabled=false;}
+}
+
 async function sendMessage(message, { mediaType, referenceFiles, understood, choice, command } = {}) {
   const value = message.trim();
   if ((!value && !state.attachments.length) || state.intentBusy || state.historyBusy || state.uploadBusy || state.formBusy) return;
@@ -1367,12 +1397,18 @@ main.addEventListener('click', async event => {
   if (!control || state.historyBusy) return;
   const { action, id } = control.dataset;
   switch (action) {
+    case 'content-confirm': void confirmContentDraft(Number(id),control); break;
     case 'automation-confirm-draft': void confirmAutomationDraft(Number(id), control); break;
     case 'agent-adjust': void sendMessage('调整这条创作的参数',{command:{tool:'prepare_generation',arguments:{kind:control.dataset.kind,source:{kind:control.dataset.kind,id},changes:{}}}}); break;
     case 'agent-show': void sendMessage('查看这条记录',{command:{tool:'get_task',arguments:{target:{kind:control.dataset.kind,id},refresh:true,show:true}}}); break;
     case 'load-account-list': loadAccountBatch(control.dataset.list); break;
     case 'load-task-list': loadTaskBatch(); break;
-    case 'prompt': void sendMessage(control.dataset.message); break;
+    case 'prompt': {
+      if(state.mode==='mock'&&['projects','campaigns'].includes(control.dataset.promptKind)) {
+        void sendMessage(control.dataset.message,{command:{tool:control.dataset.promptKind==='projects'?'prepare_project':'prepare_campaign',arguments:{action:'create'}}});
+      }else void sendMessage(control.dataset.message);
+      break;
+    }
     case 'choose-media': {
       const entry = state.chat.find(item => item.mediaChoice?.id === id && !item.mediaChoice.chosen);
       if (entry && ['image', 'video'].includes(control.dataset.mediaType)) void sendMessage(entry.mediaChoice.message, {
@@ -1535,6 +1571,7 @@ async function sync({ poll = false } = {}) {
 window.addEventListener('hashchange', navigate);
 async function loadMode() {
   automationControls.close();
+  contentControls.close();
   if (imageDialog.open) imageDialog.close();
   if (videoDialog.open) videoDialog.close();
   modeSelect.disabled = true;
@@ -1562,7 +1599,7 @@ async function loadMode() {
 
 modeSelect.addEventListener('change', async () => {
   const nextMode = modeSelect.value;
-  if (state.intentBusy || state.formBusy || state.historyBusy || state.uploadBusy || accountTagControls.isBusy() || automationControls.isBusy()) {
+  if (state.intentBusy || state.formBusy || state.historyBusy || state.uploadBusy || accountTagControls.isBusy() || automationControls.isBusy() || contentControls.isBusy()) {
     modeSelect.value = state.mode;
     notify('请等待当前请求完成后再切换。');
     return;
@@ -1598,8 +1635,10 @@ document.querySelector('#logout')?.addEventListener('click', async event => {
 window.addEventListener('pageshow', event => { if (event.persisted) void request('bootstrap').catch(() => {}); });
 
 await loadMode();
+let lastContentRefresh=0;
 const poll = async () => {
   if (state.loaded && state.page === 'automation') void automationControls.refresh();
+  if(state.loaded&&state.page==='campaigns'&&Date.now()-lastContentRefresh>=10000){lastContentRefresh=Date.now();void contentControls.refresh();}
   if (state.loaded) try { await sync({ poll: true }); } catch { /* The next poll will reconnect to the local server. */ }
   setTimeout(poll, 1000);
 };

@@ -14,6 +14,8 @@ const formatter = zone => new Intl.DateTimeFormat('sv-SE', {
 });
 const local = (time, zone) => formatter(zone).format(time).replace(' ', 'T');
 const addDays = (date, days) => new Date(Date.parse(date + 'T00:00Z') + days * day).toISOString().slice(0, 10);
+const samePrompt = value => String(value||'').normalize('NFKC').replace(/\s+/g,'').toLowerCase();
+const dynamicPreview='根据已确认的产品资料及创作要求，生成独立的产品视频内容。';
 
 export function wallTime(value, zone) {
   if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(value)) return null;
@@ -46,7 +48,7 @@ function publicationTime(rule, timestamp) {
   return wallTime(`${date}T${rule.publishAt}`, rule.zone);
 }
 
-function validateRule(body, parameters) {
+function validateRule(body, parameters, content = null) {
   const name = text(body.name, 80, '规则名称');
   const zone = text(body.zone, 80, '时区');
   try { formatter(zone); } catch { fail(400, '请选择有效时区。'); }
@@ -58,7 +60,7 @@ function validateRule(body, parameters) {
   if (!Number.isSafeInteger(body.maxCredits) || body.maxCredits < 1 || body.maxCredits > 2_000_000_000) fail(400, '请输入有效的单次生成积分上限。');
   return { name, zone, startsAt: body.startsAt, frequency: body.frequency, publishAt: body.publishAt, policy: body.policy,
     accountId: body.accountId, title: text(body.title, 100, '发布标题'), description: text(body.description ?? '', 1000, '发布描述', true),
-    maxCredits: body.maxCredits, video: parameters };
+    maxCredits: body.maxCredits, video: parameters, ...(content ? { content } : {}) };
 }
 
 export function createAutomation(db, dependencies) {
@@ -77,6 +79,9 @@ export function createAutomation(db, dependencies) {
   CREATE INDEX IF NOT EXISTS automation_run_history ON automation_run(mode, created DESC);
   CREATE INDEX IF NOT EXISTS automation_run_publication ON automation_run(publication_id);
   CREATE INDEX IF NOT EXISTS automation_run_work ON automation_run(status, updated);`);
+  if (!db.prepare('PRAGMA table_info(automation_run)').all().some(column => column.name === 'reserved_credits')) {
+    db.exec('ALTER TABLE automation_run ADD COLUMN reserved_credits INTEGER NOT NULL DEFAULT 0');
+  }
   const ruleById = db.prepare('SELECT * FROM automation_rule WHERE id=? AND mode=?');
   const runById = db.prepare('SELECT * FROM automation_run WHERE id=? AND mode=?');
   const transaction = work => {
@@ -95,7 +100,9 @@ export function createAutomation(db, dependencies) {
       scheduledAt: row.scheduled_at, publishAt: publication ? publication.planned : row.publish_at, status: publication?.status ?? row.status,
       reviewable, cancelable: !publication && ['pending', 'generating', 'review', 'release'].includes(row.status),
       generationId: video?.id, videoStatus: video?.status, publicationId: publication?.id,
-      credits: row.credits, error: publication?.error || row.error || video?.error, updated: row.updated };
+      credits: row.credits, error: publication?.error || row.error || video?.error, updated: row.updated,
+      ...(rule.content ? { campaignId: rule.content.campaignId, projectId: rule.content.project?.id, theme: rule.content.theme,
+        creative: rule.creative || null, reservedCredits: row.reserved_credits } : {}) };
   };
   const list = (mode, id = '') => ({
     rules: (id ? [ruleById.get(id, mode)].filter(Boolean) : db.prepare('SELECT * FROM automation_rule WHERE mode=? ORDER BY updated DESC').all(mode)).map(viewRule),
@@ -124,10 +131,14 @@ export function createAutomation(db, dependencies) {
   }
   async function save(mode, body, confirmation) {
     const captured = connection(mode);
-    const parameters = await dependencies.parameters(body.video, mode);
-    const rule = validateRule(body, parameters);
+    const content = body.contentMode === 'dynamic' ? await dependencies.resolveContent?.(mode, body) : null;
+    if (body.contentMode && !['fixed','dynamic'].includes(body.contentMode)) fail(400, '请选择固定提示词或 AI 动态创作。');
+    if (body.contentMode === 'dynamic' && !content) fail(422, '请先选择项目及创作要求。');
+    const parameters = await dependencies.parameters(content ? { ...body.video, prompt: dynamicPreview, fileIds: content.project.fileIds } : body.video, mode);
+    const rule = validateRule(content ? { ...body, title: body.title || 'AI 动态创作', description: '' } : body, parameters, content);
     const before = body.id ? getRule(body.id, mode) : null;
     if (before) checkRevision(before, body.revision);
+    if (before && JSON.parse(before.spec).content?.campaignId) fail(409, '请在推广计划中管理此排期。');
     if (before?.enabled) fail(409, '请先暂停规则，再修改参数。');
     await dependencies.account(mode, rule.accountId);
     if (connection(mode) !== captured) fail(409, '服务连接已变化，请重新保存。');
@@ -152,6 +163,8 @@ export function createAutomation(db, dependencies) {
       checkRevision(row, body.revision);
       if (body.action !== 'pause') requireConnection(row);
       const rule = JSON.parse(row.spec);
+      if (rule.content?.campaignId) fail(409, '此任务由推广计划管理。');
+      if(body.action!=='pause'&&rule.content)dependencies.verifyContent?.(mode,rule.content);
       if (body.action === 'run') {
         if (db.prepare("SELECT 1 FROM automation_run WHERE rule_id=? AND status IN ('pending','generating','release') LIMIT 1").get(row.id)) fail(409, '该规则已有执行中的任务。');
         // Bump the revision so repeating a confirmation cannot spend credits again.
@@ -192,7 +205,7 @@ export function createAutomation(db, dependencies) {
     });
   }
   async function advance(row) {
-    const rule = JSON.parse(row.spec);
+    let rule = JSON.parse(row.spec);
     try {
       if (['release', 'review'].includes(row.status) && dependencies.publication(row.publication_id, row.mode)) {
         setRun(row, 'publication');
@@ -203,16 +216,36 @@ export function createAutomation(db, dependencies) {
       if (row.status === 'pending') {
         if (now() >= row.publish_at || now() - row.scheduled_at > startWindow) { setRun(row, 'missed', '已错过本次执行时间。'); return; }
         if (video) { setRun(row, 'generating', null, video.credits); return; }
-        await dependencies.account(row.mode, rule.accountId);
+        if(rule.content?.campaignId) {
+          const used=db.prepare("SELECT COALESCE(SUM(reserved_credits),0) AS credits FROM automation_run WHERE mode=? AND json_extract(spec,'$.content.campaignId')=?").get(row.mode,rule.content.campaignId).credits;
+          if(used>=rule.content.totalCredits){setRun(row,'failed','推广计划总积分预算已用完，未提交生成。');return;}
+        }
+        const account = await dependencies.account(row.mode, rule.accountId);
         if (getRun(row.id, row.mode).status !== 'pending') return;
         requireConnection(row);
+        if (rule.content && !rule.creative) {
+          const historyQuery = () => db.prepare("SELECT spec FROM automation_run WHERE mode=? AND id<>? AND json_extract(spec,'$.content.project.id')=? AND json_extract(spec,'$.creative') IS NOT NULL ORDER BY updated DESC LIMIT 30").all(row.mode, row.id, rule.content.project.id)
+            .map(item => { const previous = JSON.parse(item.spec); return { theme: previous.content.theme, ...previous.creative, accountId: previous.accountId }; });
+          const history=historyQuery();
+          const creative = await dependencies.compose(row.mode, { rule, account, history, scheduledAt: row.scheduled_at });
+          if (getRun(row.id, row.mode).status !== 'pending') return;
+          requireConnection(row);
+          if(historyQuery().some(item=>samePrompt(item.prompt)===samePrompt(creative.prompt)))fail(422,'本次 AI 创意与近期记录重复，未提交视频生成。');
+          rule = { ...rule, title: creative.title, description: creative.description, video: { ...rule.video, prompt: creative.prompt }, creative };
+          db.prepare("UPDATE automation_run SET spec=?,updated=? WHERE id=? AND status='pending'").run(JSON.stringify(rule), now(), row.id);
+        }
         const quote = await dependencies.quote({ ...rule.video, id: row.generation_id }, row.mode);
         if (quote.credits > rule.maxCredits) { setRun(row, 'failed', `报价 ${quote.credits} 积分，超过单次上限 ${rule.maxCredits}。`, quote.credits); return; }
         transaction(() => {
           if (getRun(row.id, row.mode).status !== 'pending') return;
           requireConnection(row);
           if (now() >= row.publish_at) { setRun(row, 'missed', '已错过本次执行时间。'); return; }
+          if (rule.content?.campaignId) {
+            const used = db.prepare("SELECT COALESCE(SUM(reserved_credits),0) AS credits FROM automation_run WHERE mode=? AND json_extract(spec,'$.content.campaignId')=?").get(row.mode, rule.content.campaignId).credits;
+            if (used + quote.credits > rule.content.totalCredits) { setRun(row, 'failed', '本次报价将超过推广计划的总积分上限，未提交生成。', quote.credits); return; }
+          }
           dependencies.generate({ ...quote.parameters, id: row.generation_id, credits: quote.credits }, row.mode);
+          db.prepare('UPDATE automation_run SET reserved_credits=? WHERE id=?').run(quote.credits, row.id);
           setRun(row, 'generating', null, quote.credits);
         });
       } else if (row.status === 'generating') {
@@ -249,8 +282,58 @@ export function createAutomation(db, dependencies) {
         }
       });
       const work = db.prepare("SELECT * FROM automation_run WHERE status IN ('pending','generating','release','review') ORDER BY updated LIMIT 20").all();
-      await Promise.all(work.map(advance));
+      const dynamic=work.filter(row=>row.status==='pending'&&JSON.parse(row.spec).content&&!JSON.parse(row.spec).creative);
+      const others=work.filter(row=>!dynamic.includes(row));
+      // Bound concurrent AI requests; regular generation polling and publication can continue independently.
+      await Promise.all([Promise.all(others.map(advance)),(async()=>{for(let index=0;index<dynamic.length;index+=3)await Promise.all(dynamic.slice(index,index+3).map(advance));})()]);
     } finally { busy = false; }
   }
-  return { list, save, manage, review, tick, rule: (mode, id) => viewRule(getRule(id, mode)), run: (mode, id) => viewRun(getRun(id, mode)) };
+  // Campaign plans install immutable one-shot child rules only after plan confirmation.
+  async function prepareBatch(mode, specs) {
+    const captured = connection(mode);
+    const unique = [...new Set(specs.map(spec => spec.accountId))];
+    for (const id of unique) await dependencies.account(mode, id);
+    const prepared = [];
+    for (const spec of specs) {
+      const video = await dependencies.parameters({ ...spec.video, prompt: dynamicPreview, fileIds: spec.content.project.fileIds }, mode);
+      prepared.push({ id: randomUUID(), rule: validateRule(spec, video, spec.content) });
+    }
+    if (connection(mode) !== captured) fail(409, '服务连接已变化，请重新确认推广计划。');
+    return { captured, prepared };
+  }
+  function installBatch(mode, batch) {
+    if (connection(mode) !== batch.captured) fail(409, '服务连接已变化，请重新确认推广计划。');
+    for (const {id,rule} of batch.prepared) db.prepare('INSERT INTO automation_rule VALUES(?,?,?,?,0,NULL,1,?)').run(id, mode, JSON.stringify(rule), batch.captured, now());
+  }
+  function campaignRules(mode, campaignId) {
+    return db.prepare("SELECT * FROM automation_rule WHERE mode=? AND json_extract(spec,'$.content.campaignId')=? ORDER BY json_extract(spec,'$.startsAt'),json_extract(spec,'$.accountId')").all(mode, campaignId);
+  }
+  function campaignState(mode, campaignId) {
+    const rules = campaignRules(mode,campaignId);
+    const rows = db.prepare("SELECT * FROM automation_run WHERE mode=? AND json_extract(spec,'$.content.campaignId')=? ORDER BY scheduled_at").all(mode,campaignId);
+    return { rules: rules.map(viewRule), runs: rows.map(viewRun), reservedCredits: rows.reduce((sum,row)=>sum+row.reserved_credits,0) };
+  }
+  function controlBatch(mode, campaignId, action) {
+    const rules = campaignRules(mode,campaignId);
+    const available = [];
+    for (const row of rules) {
+      const rule = JSON.parse(row.spec);
+      if (action === 'enable') {
+        requireConnection(row);
+        if (db.prepare('SELECT 1 FROM automation_run WHERE rule_id=? LIMIT 1').get(row.id)) continue;
+        const next = nextTime(rule,now());
+        if (next !== null) available.push({ row, next });
+      } else available.push({row, next:null});
+    }
+    if (action === 'enable' && !available.length) fail(409,'没有尚未执行的未来排期，请制定新的推广计划。');
+    for (const {row,next} of available) db.prepare('UPDATE automation_rule SET enabled=?,next_at=?,revision=revision+1,updated=? WHERE id=?').run(Number(next!==null),next,now(),row.id);
+  }
+  function removeUnstartedBatch(mode,campaignId) {
+    for(const row of campaignRules(mode,campaignId)) {
+      if(row.enabled || db.prepare('SELECT 1 FROM automation_run WHERE rule_id=? LIMIT 1').get(row.id)) fail(409,'已开始执行的推广计划须保留历史，请创建新的计划。');
+      db.prepare('DELETE FROM automation_rule WHERE id=?').run(row.id);
+    }
+  }
+  return { list, save, manage, review, tick, prepareBatch, installBatch, campaignState, controlBatch, removeUnstartedBatch,
+    rule: (mode, id) => viewRule(getRule(id, mode)), run: (mode, id) => viewRun(getRun(id, mode)) };
 }

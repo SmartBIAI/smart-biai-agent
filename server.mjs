@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { parseEnv } from 'node:util';
 import { accounts, generationResult, interpret, models, imageModels } from './mock.mjs';
-import { socialClient, understand, videoClient, imageClient, planAgent } from './integrations.mjs';
+import { socialClient, understand, videoClient, imageClient, planAgent, suggestContentPlan, composeContent } from './integrations.mjs';
 import { runConversationAgent, agentProtocol } from './agent.mjs';
 import { mockAgentPlanner } from './agent-mock.mjs';
 import { videoParameters, validateVideoReferences, mockVideoCredits } from './generation-models.js';
@@ -19,6 +19,7 @@ import { createWebSessions } from './web-sessions.mjs';
 import { accountTagScope, createAccountTags } from './account-tags.mjs';
 import { createAutomation, wallTime } from './automation.mjs';
 import { automationDraftChanges, collectAutomationDraft } from './automation-draft.mjs';
+import { createContentOperations } from './content-operations.mjs';
 import { validateAccountFilters } from './web/account-properties.js';
 import { httpsOrigin, mediaTypes, normalizeOssRegion, ossEndpoint, ossReferenceLinks, signedLocalMedia, storagePrefix, verifyLocalMedia } from './media-storage.mjs';
 
@@ -594,6 +595,7 @@ async function conversationAgent(body, mode) {
     const zone=readSetting('preferences').zone||'Asia/Shanghai';
     const accountQuery=filters=>queryAccounts(mode,filters);
     let automationDraft = latestAutomationDraft(snapshot.chat);
+    const contentDrafts = {project:latestContentCard(snapshot.chat,'project'),campaign:latestContentCard(snapshot.chat,'campaign')};
     const resource=async(kind,targetId,refresh=false)=>{
       validId(targetId);
       let result;
@@ -628,6 +630,12 @@ async function conversationAgent(body, mode) {
       automation: async (tool, args) => {
         const result = await automationAgentCard(mode, tool, args, automationDraft, zone);
         if (result.card.kind === 'draft') automationDraft = result.card;
+        return result;
+      },
+      contentDrafts: () => contentDrafts,
+      operations: async (tool,args) => {
+        const result=await contentAgentCard(mode,tool,args,contentDrafts,zone,fileIds);
+        if(result.card.kind==='draft'||result.card.kind==='action')contentDrafts[result.card.entity]=result.card;
         return result;
       },
       quote:(kind,parameters)=>kind==='image'?imageJobs.quote(parameters,mode):estimate(parameters,mode),
@@ -727,8 +735,10 @@ const automation = createAutomation(database, {
   },
   parameters: async (video, mode) => {
     if (!video || typeof video !== 'object' || Array.isArray(video)) fail(400, '请填写视频生成参数。');
-    const { model, prompt, ratio, resolution, duration, audio } = video;
-    return videoParameters({ model, prompt, ratio, resolution, duration, audio }, mode === 'mock' ? models : await liveModels(), mode === 'live');
+    const { model, prompt, ratio, resolution, duration, audio, fileIds } = video;
+    const catalog=mode === 'mock' ? models : await liveModels();
+    // Validate the model configuration and stable attachment IDs; actual signed links are created at execution.
+    return videoParameters({ model, prompt, ratio, resolution, duration, audio, ...(fileIds?{fileIds}:{}) }, catalog, mode === 'live'||Boolean(fileIds));
   },
   account: async (mode, id) => {
     const account = mode === 'mock' ? accounts.find(item => item.id === id && item.authStatus === 20)
@@ -756,7 +766,33 @@ const automation = createAutomation(database, {
         .run(action === 'reject' ? 'rejected' : 'canceled', Date.now(), id);
     }
   },
-  quote: estimate, generate: createGeneration, publish: createPublication
+  quote: estimate, generate: createGeneration, publish: createPublication,
+  resolveContent:(mode,body)=>contentOperations.resolveContent(mode,body),
+  verifyContent:(mode,content)=>{const scope=mode==='mock'?'mock':configuration('ai').scope;if(!scope||scope!==content.aiScope)fail(409,'对话 AI 连接已变化，请重新保存规则。');},
+  compose:(mode,input)=>contentOperations.compose(mode,input)
+});
+
+const contentOperations=createContentOperations(database,{
+  automation,
+  models:mode=>mode==='mock'?models:liveModels(),
+  account:async (mode,id)=>{
+    const account=(await queryAccounts(mode,{id})).accounts.find(item=>item.id===id&&item.authStatus===20&&item.canPublish!==false);
+    if(!account)fail(422,'目标账号当前无法发布，请检查授权。');return account;
+  },
+  file:async id=>{const file=await getUpload(id);const type=mediaTypes[extname(file.name).toLowerCase()]?.[0];if(!type)fail(400,'请使用支持的图片、视频或音频参考素材。');return {id:file.id,name:file.name,type};},
+  aiScope:mode=>{if(mode==='mock')return 'mock';const config=configuration('ai');if(!config.ready)fail(422,'请在连接设置配置对话 AI，才能执行动态创作。');return config.scope;},
+  suggest:async(mode,context)=>{
+    if(mode==='live')return suggestContentPlan(configuration('ai'),context);
+    const angles=['受众需求','使用场景','产品细节','功能展示','常见问题','操作流程','日常体验','品牌风格','购买决策','维护与使用建议'];
+    const formats=['故事短片','情景演示','镜头特写'];
+    return Array.from({length:context.count},(_,i)=>({theme:`${angles[i%angles.length]} · ${formats[Math.floor(i/angles.length)]}`,idea:`围绕「${context.project.name}」已提供的资料，采用${formats[Math.floor(i/angles.length)]}表现${angles[i%angles.length]}；结合推广目标 ${context.goal.slice(0,120)}，不增加未核实的产品信息。`}));
+  },
+  compose:async(mode,context)=>{
+    if(mode==='live')return composeContent(configuration('ai'),context);
+    const date=new Date(context.scheduledAt).toISOString();
+    const theme=context.theme||`第 ${context.history.length+1} 次动态创作`;
+    return {prompt:`${theme}：${context.idea||context.direction}\n项目：${context.project.name}；依据资料 ${context.project.facts.slice(0,1500)}，结合参考素材，以 ${context.video.duration} 秒、${context.video.ratio} 展示不同场景。面向 ${context.account.country||context.account.platform}，本次创意时间 ${date}，账号 ${context.account.id}。`,title:`${context.project.name.slice(0,45)} · ${theme.slice(0,40)}`,description:`模拟创作：${context.goal.slice(0,300)}`,summary:`${theme} · ${context.account.platform}`};
+  }
 });
 
 function latestAutomationDraft(chat) {
@@ -764,12 +800,76 @@ function latestAutomationDraft(chat) {
   return last?.kind === 'draft' ? last : null;
 }
 
+function latestContentCard(chat,entity) {
+  const last=chat.findLast(entry=>entry.operations?.entity===entity&&['draft','action','saved'].includes(entry.operations.kind))?.operations;
+  return last?.kind==='saved'?null:last||null;
+}
+
+async function contentAgentCard(mode,tool,args,drafts,zone,currentFiles=[]) {
+  const isProject=['list_projects','prepare_project'].includes(tool),entity=isProject?'project':'campaign';
+  const operationName=isProject?'项目':'推广计划';
+  const read=isProject?contentOperations.project:contentOperations.campaign;
+  if(tool==='list_projects'||tool==='list_campaigns') {
+    const id=isProject?args.projectId:args.campaignId;
+    const keyword=validateText(args.keyword??'',80,'名称',false).toLowerCase();
+    const list=id?[read(mode,validId(id))]:(isProject?contentOperations.projects(mode):contentOperations.campaigns(mode));
+    const rows=list.filter(item=>!keyword||item.name.toLowerCase().includes(keyword)).slice(0,20);
+    const items=rows.map(item=>isProject?{id:item.id,name:item.name,revision:item.revision,...(id?{facts:item.facts,sellingPoints:item.sellingPoints,audience:item.audience,brand:item.brand,constraints:item.constraints,files:item.files}:{}),fileCount:item.fileIds?.length||0}:
+      {id:item.id,name:item.name,revision:item.revision,projectId:item.projectId,projectName:item.projectName,state:item.state,remaining:item.remaining,totalSlots:item.totalSlots,reservedCredits:item.reservedCredits,totalCredits:item.totalCredits,...(id?{goal:item.goal,direction:item.direction,entries:item.entries,accountIds:item.accountIds,policy:item.policy,frequency:item.frequency,startsAt:item.startsAt,publishAt:item.publishAt,video:item.video,runs:item.runs.slice(-15).map(({id,ruleId,status,theme,scheduledAt,accountId,error})=>({id,ruleId,status,theme,scheduledAt,accountId,error}))}:{})});
+    return {text:`找到 ${rows.length} 个${operationName}。`,card:{kind:'list',entity,items}};
+  }
+  if(tool==='prepare_campaign_action') {
+    if(!['enable','pause'].includes(args.action))fail(400,'请选择启用或暂停。');
+    const plan=contentOperations.campaign(mode,validId(args.campaignId),false);
+    return {text:'请核对推广计划及预算，确认后执行。',card:{kind:'action',entity,id:plan.id,version:randomUUID(),revision:plan.revision,name:plan.name,action:args.action,slots:plan.totalSlots,remaining:plan.remaining,policy:plan.policy,totalCredits:plan.totalCredits,reservedCredits:plan.reservedCredits,accountIds:plan.accountIds,ready:true}};
+  }
+  if(!['create','edit'].includes(args.action))fail(400,'请选择新建或修改。');
+  const targetId=isProject?args.projectId:args.campaignId;
+  const prior=args.action==='edit'?read(mode,validId(targetId)):null;
+  const ongoing=drafts[entity];
+  const previous=args.newDraft!==true&&ongoing?.kind==='draft'&&ongoing.action===args.action&&(!prior||ongoing.id===prior.id)?ongoing:null;
+  if(prior&&!isProject&&(prior.enabled||prior.executed))fail(409,'已开始的推广计划请保留历史，另建下一阶段计划。');
+  const changes={...(args.changes??{})};
+  if(isProject&&args.attachments){
+    if(!['append','replace','clear'].includes(args.attachments))fail(400,'请选择参考素材操作。');
+    changes.fileIds=args.attachments==='clear'?[]:args.attachments==='replace'?currentFiles:[...new Set([...(previous?.proposal?.fileIds||prior?.fileIds||[]),...currentFiles])];
+  }
+  const base=previous?.proposal||prior||{};
+  const draft=isProject?await contentOperations.projectDraft(mode,changes,base):await contentOperations.planDraft(mode,changes,base,{zone,generate:args.generateSchedule===true});
+  // Persist only user-editable proposal fields, never rule/execution data from a saved campaign.
+  if(prior){delete draft.proposal.id;delete draft.proposal.revision;delete draft.proposal.rules;delete draft.proposal.runs;delete draft.proposal.state;delete draft.proposal.enabled;delete draft.proposal.updated;delete draft.proposal.remaining;delete draft.proposal.totalSlots;delete draft.proposal.executed;delete draft.proposal.reservedCredits;}
+  const card={kind:'draft',entity,action:args.action,id:prior?.id||previous?.id||randomUUID(),version:randomUUID(),sourceRevision:previous?.sourceRevision??prior?.revision,...draft};
+  return {text:card.ready?`请检查并确认${operationName}草稿。`:`已记录${operationName}资料，可继续在对话中补充。`,card};
+}
+
+async function confirmContentCard(mode,body) {
+  const conversationId=validId(body.conversationId),id=validId(body.id),version=validId(body.version),entity=body.entity;
+  if(!['project','campaign'].includes(entity))fail(400,'请选择有效草稿。');
+  const read=()=>conversationView(database.prepare('SELECT * FROM conversation WHERE mode=? AND id=?').get(mode,conversationId));
+  const snapshot=read();
+  const get=entity==='project'?contentOperations.project:contentOperations.campaign;
+  if(snapshot.chat.some(entry=>entry.operations?.kind==='saved'&&entry.operations.entity===entity&&entry.operations.id===id&&entry.operations.version===version))return {record:get(mode,id),conversation:snapshot};
+  const card=latestContentCard(snapshot.chat,entity);
+  if(snapshot.revision!==body.revision||card?.id!==id||card.version!==version)fail(409,'草稿已有更新，请查看最新卡片。');
+  if(!card.ready)fail(400,'请先补齐草稿信息。');
+  const confirmation={recordId:id,check(){if(read().revision!==snapshot.revision)fail(409,'草稿已有更新，请查看最新卡片。');},record(saved){
+    const index=snapshot.chat.findLastIndex(entry=>entry.operations?.version===version&&entry.operations?.entity===entity);
+    const chat=[...snapshot.chat];chat[index]={type:'text',text:card.kind==='action'?'计划状态已更新。':entity==='project'?'项目已保存，可用于推广与创作。':'推广计划已保存，请检查排期并单独确认启用。',operations:{kind:'saved',entity,id,version,name:saved.name}};
+    saveConversation(mode,conversationId,{revision:snapshot.revision,chat,drafts:snapshot.drafts});
+  }};
+  const input={...card.proposal,...(card.action==='edit'?{id,revision:card.sourceRevision}:{id:undefined,revision:undefined}),expectedProjectRevision:card.projectRevision};
+  const record=card.kind==='action'&&entity==='campaign'?contentOperations.manageCampaign(mode,{id,action:card.action,revision:card.revision},confirmation):
+    entity==='project'?await contentOperations.saveProject(mode,input,confirmation):await contentOperations.saveCampaign(mode,input,confirmation);
+  return {record,conversation:read()};
+}
+
 async function automationAgentCard(mode, tool, args, currentDraft, zone) {
   if (tool === 'list_automations') {
     const keyword = validateText(args.keyword ?? '', 80, '规则名称', false).toLowerCase();
     const data = automation.list(mode, args.ruleId ? validId(args.ruleId) : '');
-    const rules = data.rules.filter(rule => !keyword || rule.name.toLowerCase().includes(keyword));
-    const ids = new Set(rules.map(rule => rule.id));
+    const matching = data.rules.filter(rule => !keyword || rule.name.toLowerCase().includes(keyword));
+    const rules=matching.filter(rule=>args.ruleId||!rule.content?.campaignId);
+    const ids = new Set(matching.map(rule => rule.id));
     const runs = data.runs.filter(run => ids.has(run.ruleId) && (!args.reviewOnly || run.reviewable));
     return { text: `匹配 ${rules.length} 条规则，最近记录中有 ${runs.length} 次执行。`,
       card: { kind: 'list', rules: rules.slice(0, 12).map(({ id, name, enabled, frequency, policy, nextAt, zone }) => ({ id, name, enabled, frequency, policy, nextAt, zone })),
@@ -784,10 +884,11 @@ async function automationAgentCard(mode, tool, args, currentDraft, zone) {
   }
   const rule = action === 'create' ? null : automation.rule(mode, validId(args.ruleId));
   if (action === 'edit' && rule.enabled) fail(409, '请先暂停规则，再准备修改。');
+  if (rule?.content?.campaignId && action !== 'review') fail(409,'请在推广计划中管理此排期。');
   if (action === 'create') {
     const card = await collectAutomationDraft(args.newDraft === true ? null : currentDraft, args.changes ?? {}, {
       zone, modelCatalog: () => mode === 'mock' ? models : liveModels(),
-      findAccount: async id => (await queryAccounts(mode, { id })).accounts[0]
+      findAccount: async id => (await queryAccounts(mode, { id })).accounts[0],findProject: id=>contentOperations.project(mode,id)
     });
     const text = card.ready ? '规则参数已齐全，请检查并确认草稿。'
       : card.issues.length ? '我已保留本轮参数，草稿中列出了需要调整的内容。'
@@ -880,6 +981,10 @@ async function api(request, path) {
   if (!['mock', 'live'].includes(mode)) fail(400, '运行模式无效。');
   const conversation = path.match(/^\/api\/conversations\/([a-f\d-]+)$/i);
   if (method === 'GET') {
+    if (path === '/api/projects') return contentOperations.projects(mode);
+    if (/^\/api\/projects\/[a-f\d-]+$/i.test(path)) return contentOperations.project(mode,path.split('/').at(-1));
+    if (path === '/api/campaigns') return contentOperations.campaigns(mode);
+    if (/^\/api\/campaigns\/[a-f\d-]+$/i.test(path)) return contentOperations.campaign(mode,path.split('/').at(-1));
     if (path === '/api/automation') return automation.list(mode);
     const automationRule = path.match(/^\/api\/automation\/rules\/([a-f\d-]+)$/i);
     if (automationRule) return automation.list(mode, validId(automationRule[1]));
@@ -897,6 +1002,11 @@ async function api(request, path) {
   }
   if (method === 'POST') {
     const body = await readBody(request, conversation ? 2_000_000 : undefined);
+    if (path === '/api/projects/save') return contentOperations.saveProject(mode,body);
+    if (path === '/api/campaigns/suggest') return {entries:await contentOperations.suggest(mode,body)};
+    if (path === '/api/campaigns/save') return contentOperations.saveCampaign(mode,body);
+    if (path === '/api/campaigns/manage') return contentOperations.manageCampaign(mode,body);
+    if (path === '/api/content/confirm') return confirmContentCard(mode,body);
     if (path === '/api/automation/save') return automation.save(mode, { ...body, ...(body.id ? { id: validId(body.id) } : {}) });
     if (path === '/api/automation/confirm-draft') return confirmAutomationDraft(mode, body);
     if (path === '/api/automation/manage') return automation.manage(mode, { ...body, id: validId(body.id) });
@@ -949,6 +1059,7 @@ const assets = new Map([
   ['/generation-models.js', ['../generation-models.js', 'text/javascript']],
   ['/account-properties.js', ['account-properties.js', 'text/javascript']],
   ['/account-tag-controls.js', ['account-tag-controls.js', 'text/javascript']],
+  ['/content-operations.js', ['content-operations.js', 'text/javascript']],
   ['/automation.js', ['automation.js', 'text/javascript']]
 ]);
 const demoAssets = new Set(['/demo-assets/sample-video.mp4', '/demo-assets/sample-cover.jpg']);

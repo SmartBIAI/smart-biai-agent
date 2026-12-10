@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { runConversationAgent } from '../agent.mjs';
 import { collectAutomationDraft } from '../automation-draft.mjs';
-import { planAgent } from '../integrations.mjs';
+import { planAgent, suggestContentPlan, composeContent } from '../integrations.mjs';
 import { imageModels, models, imageParameters, videoParameters } from '../generation-models.js';
 
 const call=(tool,args)=>({tool,arguments:args});
@@ -139,6 +139,7 @@ test('DeepSeek and Doubao receive structured conversation state and return tool 
       globalThis.fetch=async(url,options)=>{const body=JSON.parse(options.body);input=JSON.parse(provider==='deepseek'?body.messages[0].content:body.input[0].content);const text=JSON.stringify({calls:[call('get_task',{target:{kind:'image',id:'stored-task'},refresh:true})]});return new Response(JSON.stringify(provider==='deepseek'?{stop_reason:'end_turn',content:[{type:'text',text}]}:{status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text}]}]}));};
       const result=await planAgent({provider,key:'test-key',model:'test-model'},{context:{message:'保持其余设置，接着处理当前这项创作。',resources:[{kind:'image',id:'stored-task',status:'failed'}]},observations:[]});
       assert.equal(result.calls[0].tool,'get_task');assert.equal(input.context.resources[0].status,'failed');assert.ok(input.tools.some(tool=>tool.name==='prepare_generation'));
+      for(const name of ['list_projects','prepare_project','list_campaigns','prepare_campaign','prepare_campaign_action'])assert.ok(input.tools.some(tool=>tool.name===name));
     }
   }finally{globalThis.fetch=original;}
 });
@@ -207,4 +208,35 @@ test('the semantic planner receives an active automation draft for a follow-up w
   assert.equal(card.ready, true, card.issues.join(' '));
   assert.equal(card.proposal.maxCredits, 60);
   assert.equal(card.proposal.video.prompt, '展示新品马克杯的釉面。');
+});
+
+test('semantic follow-up uses active project and campaign drafts rather than interpreting every turn as video generation', async()=>{
+  const h=harness(),projectId=randomUUID(),id=randomUUID();
+  let draft={kind:'draft',entity:'campaign',id,proposal:{name:'新品推广计划',projectId,count:7,frequency:'daily'},missing:['发布方式','总积分上限'],issues:[],ready:false};
+  const operations=[];
+  h.conversation.chat.at(-1).text='先给我看，最多两千积分，其他按刚才的安排。';
+  h.dependencies.contentDrafts=()=>({campaign:draft,project:null});
+  h.dependencies.operations=async(tool,args)=>{operations.push({tool,args});draft={...draft,proposal:{...draft.proposal,...args.changes},missing:[],ready:true};return {text:'计划已准备，请确认。',card:draft};};
+  h.setSteps([state=>{assert.equal(state.context.contentDrafts.campaign.id,id);assert.equal(state.context.contentDrafts.campaign.proposal.projectId,projectId);return {calls:[call('prepare_campaign',{action:'create',changes:{policy:'review',totalCredits:2000}})]};},state=>{assert.equal(state.observations.at(-1).result.ready,true);assert.equal(state.context.contentDrafts.campaign.proposal.count,7);return respond();}]);
+  const result=await h.run();assert.equal(result.chat.findLast(entry=>entry.operations).operations.id,id);assert.equal(operations.length,1);assert.equal(h.quotes.length,0);assert.equal(result.drafts.length,0);
+});
+
+test('both configured AI providers receive project and account context for schedule and run-level creativity without media URLs or submission tools',async()=>{
+  const original=globalThis.fetch;
+  try{for(const provider of ['deepseek','doubao']){
+    const inputs=[];const config={provider,key:'test-key',model:'test-model'};
+    globalThis.fetch=async(_url,options)=>{const body=JSON.parse(options.body);const input=JSON.parse(provider==='deepseek'?body.messages[0].content:body.input[0].content);inputs.push(input);const content=JSON.stringify(input.count?{entries:[{theme:'使用场景',idea:'展示产品'}]}:{prompt:'独立创作提示词',title:'产品介绍',description:'文案',summary:'本次创意'});return new Response(JSON.stringify(provider==='deepseek'?{stop_reason:'end_turn',content:[{type:'text',text:content}]}:{status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text:content}]}]}));};
+    const id=randomUUID(),project={id,name:'品牌项目',facts:'已确认资料',fileIds:[id],files:[{id,name:'ref.jpg',type:'image',url:'https://example.com/private'}]};
+    const entries=await suggestContentPlan(config,{project,count:1,goal:'新品推广',direction:'产品使用场景',language:'auto',accounts:[{id:'101',platform:'TikTok',country:'JP'}]});assert.equal(entries[0].theme,'使用场景');
+    const result=await composeContent(config,{project,theme:entries[0].theme,account:{id:'101',country:'JP'},history:[{prompt:'上次创意'}]});assert.equal(result.title,'产品介绍');
+    for(const input of inputs){assert.equal(input.project.facts,'已确认资料');assert.deepEqual(input.project.files,[{name:'ref.jpg',type:'image'}]);assert.equal(input.project.fileIds,undefined);assert.equal(input.tools,undefined);}
+    assert.equal(inputs[1].account.country,'JP');assert.equal(inputs[1].history[0].prompt,'上次创意');
+  }}finally{globalThis.fetch=original;}
+});
+
+test('dynamic automation draft requires a known project and creative direction instead of a fixed prompt/title',async()=>{
+  const projectId=randomUUID(),options={zone:'UTC',now:Date.parse('2026-12-10T08:00Z'),modelCatalog:async()=>models,findAccount:async()=>({id:'101',name:'测试账号',platform:'TikTok',authStatus:20}),findProject:async id=>{assert.equal(id,projectId);return {id,name:'产品项目'};}};
+  const base={contentMode:'dynamic',name:'日常运营',projectId,creativeBrief:'根据项目资料制作不同场景的视频',language:'auto',frequency:'daily',startsAt:'2026-12-10T09:00',publishAt:'12:00',policy:'review',accountId:'101',maxCredits:100,video:{model:models[0].id}};
+  const draft=await collectAutomationDraft(null,base,options);
+  assert.equal(draft.ready,true,draft.issues.join(' '));assert.equal(draft.projectName,'产品项目');assert.equal(draft.proposal.title,undefined);assert.equal(draft.proposal.video.prompt,undefined);
 });

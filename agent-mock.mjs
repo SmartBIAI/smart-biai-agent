@@ -12,6 +12,11 @@ export function mockAgentPlanner(message, command) {
           : '请检查任务卡片并确认设置。';
         return { calls: [{ tool: 'respond', arguments: { text } }] };
       }
+      if(last.ok&&['prepare_project','prepare_campaign','prepare_campaign_action'].includes(last.tool)) {
+        const card=last.result;
+        const text=card?.ready?'请检查卡片，然后确认保存或执行。':'已准备资料草稿。模拟模式可以在项目管理或推广计划页面补齐参数；真实模式支持继续对话收集。';
+        return {calls:[{tool:'respond',arguments:{text}}]};
+      }
       return {calls:[{tool:'respond',arguments:{text:last.ok ? last.result?.requiresConfirmation ? '草稿已准备，请检查参数、附件和报价后确认。' : '已查询演示数据。' : last.error}}]};
     }
     if (command) return {calls:[command]};

@@ -37,19 +37,19 @@ export function createAutomationControls({ document, main, context, request, not
     const ruleList = main.querySelector('#automation-rules');
     const runList = main.querySelector('#automation-runs');
     if (!ruleList || !runList) return;
-    const rules = dashboard.rules.filter(rule => !filter || rule.id === filter);
+    const rules = dashboard.rules.filter(rule => filter ? rule.id === filter : !rule.content?.campaignId);
     const runs = dashboard.runs.filter(run => !filter || run.ruleId === filter);
     const rulesHTML = rules.length ? rules.map(rule => `<article class="automation-rule">
       <div class="detail-title"><h3>${esc(rule.name)}</h3><span class="badge ${rule.enabled ? 'green' : 'gray'}">${rule.enabled ? '已启用' : '未启用'}</span></div>
-      <p>${esc(accountName(rule.accountId))} · ${frequencyLabels[rule.frequency]} · ${policy(rule.policy)}</p>
+      <p>${esc(accountName(rule.accountId))} · ${frequencyLabels[rule.frequency]} · ${policy(rule.policy)} · ${rule.content?.campaignId?'推广计划':rule.content?'AI 动态创作':'固定提示词'}</p>
       <p>下次生成 ${esc(time(rule.nextAt, rule.zone))} · 发布时刻 ${esc(rule.publishAt)}（${esc(rule.zone)}）</p>
-      <div class="detail-actions">${rule.enabled ? button('pause', '暂停', rule.id) : button('edit', '编辑', rule.id) + button('enable', '启用', rule.id)}
-      ${button('run', '执行一次', rule.id)}${filter ? '' : link(rule.id, '查看执行记录')}</div>
+      <div class="detail-actions">${rule.content?.campaignId ? `<a class="text-button" href="#campaigns/${esc(rule.content.campaignId)}">查看所属推广计划</a>` : `${rule.enabled ? button('pause', '暂停', rule.id) : button('edit', '编辑', rule.id) + button('enable', '启用', rule.id)}${button('run', '执行一次', rule.id)}${filter ? '' : link(rule.id, '查看执行记录')}`}</div>
     </article>`).join('') : '<p class="empty-note">还没有任务规则。新建规则后可先检查设置，再启用。</p>';
     const runsHTML = runs.length ? runs.map(run => `<article class="automation-run"${run.id === activeRun ? ' data-highlight' : ''}>
       <div class="detail-title"><h3>${esc(run.name)}</h3><span class="badge ${run.reviewable ? 'orange' : run.status === 'completed' ? 'green' : ['failed','expired','missed','rejected'].includes(run.status) ? 'red' : 'gray'}">${esc(status(run.status))}</span></div>
       <p>${esc(accountName(run.accountId))} · ${policy(run.policy)}${run.credits != null ? ` · ${esc(run.credits)} 积分报价` : ''}</p>
       <p>生成 ${esc(time(run.scheduledAt, run.zone))} · 计划发布 ${esc(time(run.publishAt, run.zone))}（${esc(run.zone)}）</p>
+      ${run.theme?`<p>内容主题：${esc(run.theme)}</p>`:''}${run.creative?`<details class="automation-draft-prompt"><summary>查看本次 AI 创意与提示词</summary><p>${esc(run.creative.summary||'')}</p><p>${esc(run.creative.prompt)}</p></details>`:''}
       ${run.reviewable && run.publishAt <= Date.now() ? '<p class="field-note">原发布时间已过，请在审核时选择新的时间。</p>' : ''}
       ${run.error ? `<p class="form-error automation-error">${esc(run.error)}</p>` : ''}
       <div class="detail-actions">${run.generationId && run.videoStatus === 'completed' ? button('preview', '预览视频', run.id) : ''}
@@ -121,17 +121,30 @@ export function createAutomationControls({ document, main, context, request, not
       <label>时长<select name="duration">${opts(choices, video.duration ?? 6, value => value === -1 ? '自动' : `${value} 秒`)}</select></label>
       </div><label class="check-field"${model.audio ? '' : ' hidden'}><input type="checkbox" name="audio"${model.audio && video.audio ? ' checked' : ''}>生成声音</label>`;
   }
-  function editRule(proposal = {}, original = null) {
+  function setContentMode(form) {
+    const dynamic=form.elements.contentMode.value==='dynamic';
+    for(const group of form.querySelectorAll('[data-rule-content]')) {
+      group.hidden=group.dataset.ruleContent!==(dynamic?'dynamic':'fixed');
+      for(const field of group.querySelectorAll('input,select,textarea'))field.disabled=group.hidden;
+    }
+  }
+  async function editRule(proposal = {}, original = null) {
     if (original?.enabled) { notify('请先暂停规则，再编辑。'); return; }
     dialogData = { type: 'save', id: original?.id, revision: original?.revision, mode: context().mode };
+    const mode=context().mode;
     const value = { ...original, ...proposal, video: { ...original?.video, ...proposal.video } };
+    value.contentMode=proposal.contentMode||(original?.content?'dynamic':'fixed');
+    const projects=await request('projects',undefined,mode).catch(()=>[]);
+    if(context().mode!==mode)return;
     const zone = value.zone || context().zone || 'Asia/Shanghai';
     const available = context().accounts.filter(context().mayPublish);
     const accounts = available.map(item => option(item.id, accountName(item.id), value.accountId)).join('');
     const models = context().models.map(item => option(item.id, item.name, value.video.model)).join('');
     show(original ? '编辑任务规则' : '新建任务规则', `<form data-automation-form="save" class="automation-form">
       ${fields('name','规则名称','text',value.name,'required maxlength="80"')}
-      <label>视频提示词<textarea name="prompt" rows="3" maxlength="20000" required>${esc(value.video.prompt || '')}</textarea></label>
+      <label>内容生成模式<select name="contentMode">${option('fixed','固定提示词',value.contentMode)}${option('dynamic','AI 动态创作',value.contentMode)}</select></label>
+      <div data-rule-content="fixed"><label>视频提示词<textarea name="prompt" rows="3" maxlength="20000" required>${esc(value.video.prompt || '')}</textarea></label></div>
+      <div data-rule-content="dynamic"><label>关联项目<select name="projectId" required>${option('','请选择已保存项目',value.projectId||value.content?.project?.id)}${projects.map(project=>option(project.id,project.name,value.projectId||value.content?.project?.id)).join('')}</select></label><label>创作要求<textarea name="creativeBrief" required maxlength="3000" rows="3">${esc(value.creativeBrief||value.content?.brief||'')}</textarea></label>${fields('language','发布语言（auto 按账号国家）','text',value.language||value.content?.language||'auto','maxlength="120"')}<p class="field-note">每次执行根据已确认的项目资料及近期创意生成不同提示词和发布文案。</p></div>
       <label>视频模型<select name="model" required>${value.video.model && !context().models.some(model => model.id === value.video.model) ? '<option value="" selected>原模型不可用，请重新选择</option>' : ''}${models || '<option value="">请在连接设置开通视频模型</option>'}</select></label>
       <div data-model-fields></div><section class="automation-form-group"><h3>运行时间与发布方式</h3>
       <div class="fields schedule-fields"><label>执行频率<select name="frequency">${Object.entries(frequencyLabels).map(([key,label]) => option(key,label,value.frequency)).join('')}</select></label>
@@ -142,12 +155,13 @@ export function createAutomationControls({ document, main, context, request, not
       <div class="fields schedule-fields"><label>发布方式<select name="policy">${option('review','人工审核',value.policy)}${option('auto','自动发布',value.policy)}</select></label>
       ${fields('maxCredits',context().mode === 'live' ? '单次生成积分上限' : '单次模拟积分上限','number',value.maxCredits,'required min="1" max="2000000000" step="1"')}</div>
       <label>目标账号<select name="accountId" required>${option('', '请选择已授权账号', value.accountId)}${accounts}</select></label>
-      ${fields('title','发布标题','text',value.title,'required maxlength="100"')}
-      <label>视频描述（可选）<textarea name="description" rows="2" maxlength="1000">${esc(value.description || '')}</textarea></label>
+      <div data-rule-content="fixed">${fields('title','发布标题','text',value.title,'required maxlength="100"')}
+      <label>视频描述（可选）<textarea name="description" rows="2" maxlength="1000">${esc(value.description || '')}</textarea></label></div>
       </section><p class="field-note">保存后到规则列表启用。每次生成先获取报价，超过积分上限时结束本次任务。</p>
       <div class="dialog-actions"><button class="button primary" type="submit">保存规则</button></div></form>`);
     const form = dialog.querySelector('form');
     modelsHTML(form, value.video);
+    setContentMode(form);
   }
 
   function confirmRule(rule, action) {
@@ -184,7 +198,7 @@ export function createAutomationControls({ document, main, context, request, not
       if (!activeDraft) return '';
       const rule = card.proposal || {}, video = rule.video || {};
       const values = [
-        ['规则名称', rule.name], ['执行频率', frequencyLabels[rule.frequency]], ['时区', rule.zone],
+        ['规则名称', rule.name],['创作模式',rule.contentMode==='dynamic'?'AI 动态创作':'固定提示词'],['关联项目',card.projectName||rule.projectId],['创作要求',rule.creativeBrief],['发布语言',rule.language], ['执行频率', frequencyLabels[rule.frequency]], ['时区', rule.zone],
         ['首次生成', rule.startsAt?.replace('T', ' ')], ['发布时间', rule.publishAt],
         ['发布方式', rule.policy && policy(rule.policy)], ['目标账号', card.accountName || rule.accountId],
         ['发布标题', rule.title], ['视频描述', rule.description],
@@ -229,7 +243,7 @@ export function createAutomationControls({ document, main, context, request, not
     }
     const rule = current.rules.find(item => item.id === id);
     if (!rule) throw Error('找不到任务规则。');
-    if (kind === 'edit') editRule(action || {}, rule);
+    if (kind === 'edit') await editRule(action || {}, rule);
     else confirmRule(rule, action);
   }
 
@@ -238,7 +252,7 @@ export function createAutomationControls({ document, main, context, request, not
     if (!control || busy || control.disabled) return;
     const { automationAction: action, id } = control.dataset;
     if (action === 'close') { dialog.close(); return; }
-    if (action === 'new') { editRule(); return; }
+    if (action === 'new') { await editRule(); return; }
     const run = dashboard.runs.find(item => item.id === id);
     if (action === 'preview' && run?.generationId) { await preview(run.generationId); return; }
     if (action === 'preview-review') { await preview(id); return; }
@@ -252,7 +266,7 @@ export function createAutomationControls({ document, main, context, request, not
         show('取消本次任务', '<form data-automation-form="review" class="automation-form"><p>本次任务将停止后续安排。已提交的生成请求可能继续完成。</p><div class="dialog-actions"><button class="button primary" type="submit" name="action" value="cancel">确认取消</button></div></form>');
       } else if (action.startsWith('chat-')) {
         const card = context().chat[Number(id)]?.automation;
-        if (card?.kind === 'create' && action === 'chat-edit') editRule(card.proposal);
+        if (card?.kind === 'create' && action === 'chat-edit') await editRule(card.proposal);
         if (card?.kind === 'edit' && action === 'chat-edit') await inspect('edit', card.id, card.proposal);
         if (card?.kind === 'action' && action === 'chat-action' && Object.hasOwn(actionLabels, card.action)) await inspect('manage', card.id, card.action);
         if (card?.kind === 'review' && action === 'chat-review') await inspect('review', card.runId);
@@ -260,7 +274,7 @@ export function createAutomationControls({ document, main, context, request, not
     } catch (error) { notify(error.message); }
     finally { control.disabled = false; }
   });
-  dialog.addEventListener('change', event => { if (event.target.name === 'model') modelsHTML(event.target.form); });
+  dialog.addEventListener('change', event => { if (event.target.name === 'model') modelsHTML(event.target.form); if(event.target.name==='contentMode')setContentMode(event.target.form); });
   dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
   dialog.addEventListener('submit', async event => {
     event.preventDefault();
