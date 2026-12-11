@@ -29,6 +29,9 @@
 !web/login.html
 !web/login.js
 !web/login.css
+!web/tutorial.html
+!web/tutorial.js
+!web/tutorial.css
 !web/demo-assets/
 !web/demo-assets/sample-video.mp4
 !web/demo-assets/sample-cover.jpg

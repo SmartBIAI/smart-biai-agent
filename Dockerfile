@@ -15,6 +15,7 @@ COPY web/account-properties.js web/account-tag-controls.js ./web/
 COPY web/automation.js ./web/
 COPY web/content-operations.js ./web/
 COPY web/login.html web/login.js web/login.css ./web/
+COPY web/tutorial.html web/tutorial.js web/tutorial.css ./web/
 COPY web/demo-assets/sample-video.mp4 web/demo-assets/sample-cover.jpg ./web/demo-assets/
 COPY LICENSE ./
 RUN mkdir -p /data && chown node:node /data

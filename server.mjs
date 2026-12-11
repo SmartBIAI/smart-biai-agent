@@ -1063,10 +1063,13 @@ const assets = new Map([
   ['/automation.js', ['automation.js', 'text/javascript']]
 ]);
 const demoAssets = new Set(['/demo-assets/sample-video.mp4', '/demo-assets/sample-cover.jpg']);
-const loginAssets = new Map([
+const publicAssets = new Map([
   ['/login', ['login.html', 'text/html']],
   ['/login.js', ['login.js', 'text/javascript']],
-  ['/login.css', ['login.css', 'text/css']]
+  ['/login.css', ['login.css', 'text/css']],
+  ['/tutorial.html', ['tutorial.html', 'text/html']],
+  ['/tutorial.css', ['tutorial.css', 'text/css']],
+  ['/tutorial.js', ['tutorial.js', 'text/javascript']]
 ]);
 const { port, host } = access;
 
@@ -1098,13 +1101,13 @@ const server = createServer(async (request, response) => {
     }
     response.setHeader('Cache-Control', 'no-store');
     const authorized = sessions.authorized(request);
-    if (['GET', 'HEAD'].includes(request.method) && loginAssets.has(path)) {
+    if (['GET', 'HEAD'].includes(request.method) && publicAssets.has(path)) {
       if (path === '/login' && authorized) {
         response.writeHead(303, { Location: sessions.safeReturn(url.searchParams.get('next')) });
         response.end();
         return;
       }
-      const [file, type] = loginAssets.get(path);
+      const [file, type] = publicAssets.get(path);
       response.setHeader('Content-Type', `${type}; charset=utf-8`);
       response.end(request.method === 'HEAD' ? undefined : readFileSync(new URL(`./web/${file}`, import.meta.url), 'utf8').replaceAll('__BIAI_VERSION__', appVersion));
       return;

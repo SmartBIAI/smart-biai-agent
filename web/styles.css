@@ -47,6 +47,8 @@ small { color: var(--muted); }
 .mode-select select { color: #5547b4; background: #f1efff; border-color: #e4ddff; font-size: 12px; font-weight: 650; }
 .mode-select select[data-live=true] { background: #fff1db; color: #88540d; border-color: #f5dcae; }
 .topbar-actions { display: flex; gap: 14px; align-items: center; }
+.tutorial-link { display: inline-flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 7px; font-size: 12px; font-weight: 650; white-space: nowrap; color: var(--accent-dark); }
+.tutorial-link:hover { background: var(--soft); }
 .logout-button { border: 0; background: transparent; color: #7a758e; padding: 7px 0 7px 14px; border-left: 1px solid var(--line); font-size: 12px; }
 .logout-button:hover { color: var(--accent); }
 .agent-issue, .page-issue { padding: 10px 13px; border: 1px solid #eadcbf; border-radius: 8px; color: #7c4f13; background: #fff7e8; font-size: 13px; }
@@ -406,6 +408,11 @@ tr.selected-row td { background: #f1eeff; }
   .shell:has(.accounts-page, .tasks-page) .sidebar nav a { flex-shrink: 0; }
   .sidebar-footer { display: none; }
   .topbar { height: 40px; padding-inline: 13px; }
+  #breadcrumb { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .topbar-actions { gap: 7px; flex-shrink: 0; }
+  .logout-button { padding-left: 7px; }
+  .tutorial-link { padding-inline: 3px; gap: 4px; }
+  .tutorial-link svg { width: 14px; }
   .page { padding: 18px 12px; }
   .accounts-page, .tasks-page { padding-top: 12px; padding-bottom: 12px; }
   .accounts-page > .page-title, .tasks-page > .page-title { margin-bottom: 12px; }
