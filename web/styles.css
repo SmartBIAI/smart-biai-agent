@@ -497,3 +497,11 @@ tr.selected-row td { background: #f1eeff; }
 .content-entry-list:empty { display:none; }
 @media(max-width:860px){.content-layout{grid-template-columns:minmax(0,1fr)}.content-scroll{max-height:220px}.content-detail-panel{max-height:none}}
 @media(max-width:620px){.content-list-panel,.content-detail-panel{padding:12px}.content-metrics{grid-template-columns:1fr 1fr}.content-metrics strong{font-size:15px}}
+.recording-dialog { width: min(760px, calc(100vw - 32px)); max-height: 90dvh; overflow: auto; }
+.recording-dialog .automation-form { margin: 14px 0; }
+.recording-dialog > select { width: 100%; margin-top: 10px; }
+.recording-clips { display: grid; gap: 8px; margin-top: 12px; }
+.recording-clip { padding: 12px; }
+.recording-clip .detail-actions { margin-top: 8px; }
+.recording-player { margin-top: 14px; text-align: center; }
+.recording-player video { width: min(100%, 320px); max-height: 62dvh; margin-top: 8px; border-radius: 8px; background: #191526; }

@@ -1,10 +1,13 @@
+import { createRecordingControls } from './recording.js';
+
 const projectLabels={name:'项目名称',facts:'产品 / 服务资料',sellingPoints:'产品卖点',audience:'目标受众',brand:'品牌与风格',constraints:'内容限制'};
 const projectLengths={name:80,facts:8000,sellingPoints:4000,audience:1200,brand:1200,constraints:2000};
 const planLabels={name:'计划名称',projectId:'关联项目',goal:'推广目标',direction:'创作方向',language:'发布语言',count:'内容期数',frequency:'频率',zone:'时区',startsAt:'首次生成',publishAt:'发布时间',policy:'发布方式',maxCredits:'单条积分上限',totalCredits:'计划总积分上限'};
 const statusLabels={active:'已启用',paused:'未启用 / 已暂停',finished:'排期已结束',pending:'等待生成',generating:'生成中',release:'准备排期',review:'准备排期',awaiting_review:'待审核',scheduled:'已排期',publishing:'发布中',completed:'发布完成',failed:'执行失败',missed:'已错过',expired:'已过期',rejected:'未通过',canceled:'已取消',unknown:'状态待确认',queued:'等待发布',submitting:'正在提交',queued_upstream:'平台处理中'};
 const zones=['Asia/Shanghai','America/New_York','America/Los_Angeles','Europe/Berlin','Europe/London','Asia/Tokyo','Asia/Jakarta','Asia/Kuala_Lumpur','Asia/Kolkata','UTC'];
-export function createContentControls({document,main,context,request,notify,escape:esc,upload,formatDate}) {
+export function createContentControls({document,main,context,request,notify,escape:esc,upload,formatDate,appPath}) {
   const dialog=document.createElement('dialog');dialog.className='automation-dialog content-dialog';dialog.setAttribute('aria-labelledby','content-dialog-title');document.body.append(dialog);
+  const recordings=appPath ? createRecordingControls({document,request,upload,escape:esc,appPath,formatDate}) : null;
   let loadedMode='',page='',selection='',projects=[],campaigns=[],detail=null,busy=false,loadTicket=0,dialogData=null,files=[];
   const option=(value,label,current)=>`<option value="${esc(value)}"${String(value)===String(current)?' selected':''}>${esc(label)}</option>`;
   const button=(action,label,id='',primary=false)=>`<button type="button" class="button${primary?' primary':''}" data-content-action="${action}" data-id="${esc(id)}">${label}</button>`;
@@ -25,7 +28,7 @@ export function createContentControls({document,main,context,request,notify,esca
     const current=rows.find(item=>item.id===selection);
     if(!current){panel.innerHTML='<p class="empty-note">从左侧选择记录，查看详细信息。</p>';return;}
     if(page==='projects'){
-      panel.innerHTML=`<div class="detail-title"><h2>${esc(current.name)}</h2>${button('edit','编辑项目',current.id)}</div><p class="field-note">资料更新后，新制定的计划使用最新资料；已确认计划继续使用原快照。</p>${Object.entries(projectLabels).filter(([key])=>key!=='name').map(([key,label])=>`<h3 class="content-label">${label}</h3><p class="content-copy">${esc(current[key]||'暂未填写')}</p>`).join('')}<h3 class="content-label">参考素材</h3>${fileChips(current.files)}<div class="detail-actions">${button('new-plan','制定推广计划',current.id,true)}</div>`;
+      panel.innerHTML=`<div class="detail-title"><h2>${esc(current.name)}</h2>${button('edit','编辑项目',current.id)}</div><p class="field-note">资料更新后，新制定的计划使用最新资料；已确认计划继续使用原快照。</p>${Object.entries(projectLabels).filter(([key])=>key!=='name').map(([key,label])=>`<h3 class="content-label">${label}</h3><p class="content-copy">${esc(current[key]||'暂未填写')}</p>`).join('')}<h3 class="content-label">参考素材</h3>${fileChips(current.files)}<div class="detail-actions">${button('new-plan','制定推广计划',current.id,true)}${recordings ? button('recording','录屏成片',current.id) : ''}</div>`;
       return;
     }
     if(!detail||detail.id!==selection){panel.innerHTML='<p class="empty-note">正在读取排期与执行记录…</p>';return;}
@@ -79,6 +82,7 @@ export function createContentControls({document,main,context,request,notify,esca
     if(action==='select'){selection=id;detail=null;loadTicket++;document.defaultView.location.hash=`#${page}/${id}`;return;}
     if(action==='new'){if(page==='projects')editProject();else await editPlan();return;}
     if(action==='new-plan'){await editPlan({projectId:id});return;}
+    if(action==='recording'){recordings?.open(projects.find(p=>p.id===id),context().mode);return;}
     if(action==='edit'){if(page==='projects')editProject(projects.find(p=>p.id===id));else await editPlan(detail);return;}
     if(['enable','pause'].includes(action)){const plan=detail?.id===id?detail:await request(`campaigns/${id}`);confirmManage(plan,action);return;}
     if(action==='suggest'){const form=dialog.querySelector('form'),value=formPlan(form);if(!value.projectId||!value.goal||!value.direction||!value.count){error('请先填写项目、推广目标、创作方向和期数。');return;}setBusy(true);try{const result=await request('campaigns/suggest',{projectId:value.projectId,goal:value.goal,direction:value.direction,language:value.language,count:value.count,...(value.accountIds.length?{accountIds:value.accountIds}:{})},dialogData.mode);form.elements.entries.value=entriesText(result.entries);notify('已制定内容排期，请检查并按需编辑。');}finally{setBusy(false);}return;}
@@ -92,5 +96,5 @@ export function createContentControls({document,main,context,request,notify,esca
     else{route='campaigns/manage';body={id:data.id,revision:data.revision,action:data.action};}
     setBusy(true);try{const saved=await request(route,body,data.mode);dialog.close();notify(data.entity==='campaign'?'推广计划已保存，请单独确认启用。':'已保存。');const destination=data.entity==='project'?'projects':'campaigns';selection=saved.id;if(context().page!==destination||document.defaultView.location.hash!==`#${destination}/${saved.id}`)document.defaultView.location.hash=`#${destination}/${saved.id}`;else await refresh();}catch(failure){error(failure.message);}finally{setBusy(false);}
   });
-  return {render,refresh,renderAgentCard,isBusy:()=>busy,close:()=>{if(dialog.open)dialog.close();}};
+  return {render,refresh,renderAgentCard,isBusy:()=>busy||recordings?.isBusy(),close:()=>{if(dialog.open)dialog.close();recordings?.close();}};
 }

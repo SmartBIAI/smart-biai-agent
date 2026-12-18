@@ -70,7 +70,7 @@ const automationControls = createAutomationControls({ document, main, request, n
     } catch (error) { notify(error.message); }
   }
 });
-const contentControls=createContentControls({document,main,request,notify,escape:esc,formatDate:dateFormat,
+const contentControls=createContentControls({document,main,request,notify,escape:esc,formatDate:dateFormat,appPath,
   context:()=>({page:state.page,mode:state.mode,accounts:state.accounts.map(account=>({...account,tags:accountTagControls.tagsFor(account)})),models:state.models,zone:defaultZone(),mayPublish}),
   upload:async file=>{
     if(!file.size||file.size>100*1024*1024)throw Error('请选择非空且不超过 100 MB 的文件。');

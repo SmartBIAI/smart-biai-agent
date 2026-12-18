@@ -13,6 +13,8 @@
 !automation.mjs
 !automation-draft.mjs
 !content-operations.mjs
+!recording-jobs.mjs
+!recording-media.mjs
 !image-jobs.mjs
 !generation-models.js
 !agent.mjs
@@ -25,6 +27,7 @@
 !web/account-tag-controls.js
 !web/automation.js
 !web/content-operations.js
+!web/recording.js
 !web/styles.css
 !web/login.html
 !web/login.js

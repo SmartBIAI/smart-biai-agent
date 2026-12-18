@@ -20,6 +20,7 @@ import { accountTagScope, createAccountTags } from './account-tags.mjs';
 import { createAutomation, wallTime } from './automation.mjs';
 import { automationDraftChanges, collectAutomationDraft } from './automation-draft.mjs';
 import { createContentOperations } from './content-operations.mjs';
+import { createRecordingJobs } from './recording-jobs.mjs';
 import { validateAccountFilters } from './web/account-properties.js';
 import { httpsOrigin, mediaTypes, normalizeOssRegion, ossEndpoint, ossReferenceLinks, signedLocalMedia, storagePrefix, verifyLocalMedia } from './media-storage.mjs';
 
@@ -795,6 +796,8 @@ const contentOperations=createContentOperations(database,{
   }
 });
 
+const recordingJobs = createRecordingJobs(database, { directory, file: getUpload, project: contentOperations.project });
+
 function latestAutomationDraft(chat) {
   const last = chat.findLast(entry => ['draft', 'saved'].includes(entry.automation?.kind))?.automation;
   return last?.kind === 'draft' ? last : null;
@@ -981,6 +984,10 @@ async function api(request, path) {
   if (!['mock', 'live'].includes(mode)) fail(400, '运行模式无效。');
   const conversation = path.match(/^\/api\/conversations\/([a-f\d-]+)$/i);
   if (method === 'GET') {
+    const projectRecordings = path.match(/^\/api\/projects\/([a-f\d-]+)\/recordings$/i);
+    if (projectRecordings) return recordingJobs.list(mode, projectRecordings[1]);
+    const recording = path.match(/^\/api\/recordings\/([a-f\d-]+)$/i);
+    if (recording) return recordingJobs.get(mode, recording[1]);
     if (path === '/api/projects') return contentOperations.projects(mode);
     if (/^\/api\/projects\/[a-f\d-]+$/i.test(path)) return contentOperations.project(mode,path.split('/').at(-1));
     if (path === '/api/campaigns') return contentOperations.campaigns(mode);
@@ -1002,6 +1009,9 @@ async function api(request, path) {
   }
   if (method === 'POST') {
     const body = await readBody(request, conversation ? 2_000_000 : undefined);
+    if (path === '/api/recordings') return recordingJobs.create(mode, body);
+    const redo = path.match(/^\/api\/recordings\/([a-f\d-]+)\/(introduction|tutorial|review)\/redo$/i);
+    if (redo) return recordingJobs.redo(mode, redo[1], redo[2], body.revision);
     if (path === '/api/projects/save') return contentOperations.saveProject(mode,body);
     if (path === '/api/campaigns/suggest') return {entries:await contentOperations.suggest(mode,body)};
     if (path === '/api/campaigns/save') return contentOperations.saveCampaign(mode,body);
@@ -1060,6 +1070,7 @@ const assets = new Map([
   ['/account-properties.js', ['account-properties.js', 'text/javascript']],
   ['/account-tag-controls.js', ['account-tag-controls.js', 'text/javascript']],
   ['/content-operations.js', ['content-operations.js', 'text/javascript']],
+  ['/recording.js', ['recording.js', 'text/javascript']],
   ['/automation.js', ['automation.js', 'text/javascript']]
 ]);
 const demoAssets = new Set(['/demo-assets/sample-video.mp4', '/demo-assets/sample-cover.jpg']);
@@ -1140,6 +1151,14 @@ const server = createServer(async (request, response) => {
       return;
     }
     if (request.method === 'POST' && !access.validOrigin(request.headers.origin)) fail(403, '请求来源无效。');
+    const rendered = path.match(/^\/api\/recordings\/([a-f\d-]+)\/(introduction|tutorial|review)\/video$/i);
+    if (rendered && ['GET', 'HEAD'].includes(request.method)) {
+      const mode = url.searchParams.get('mode') ?? 'mock';
+      if (!['mock', 'live'].includes(mode)) fail(400, '运行模式无效。');
+      const artifact = await recordingJobs.artifact(mode, rendered[1], rendered[2]);
+      const disposition = url.searchParams.has('download') ? `attachment; filename="biai-agent-${rendered[2]}-v${artifact.revision}.mp4"` : 'inline';
+      return await sendMediaFile(request, response, artifact, '.mp4', disposition);
+    }
     if (['GET', 'HEAD'].includes(request.method) && demoAssets.has(path)) {
       const file = fileURLToPath(new URL(`./web${path}`, import.meta.url));
       return await sendMediaFile(request, response, { path: file, size: (await stat(file)).size }, extname(file), 'inline');
@@ -1184,4 +1203,5 @@ setInterval(() => {
   void liveJobs.run().catch(error => console.error('Live Worker update failed:', error.code || error.name));
   void imageJobs.run().catch(error => console.error('Image Worker update failed:', error.code || error.name));
   void automation.tick().catch(error => console.error('Automation Worker update failed:', error.code || error.name));
+  void recordingJobs.tick().catch(error => console.error('Recording Worker update failed:', error.code || error.name));
 }, 1000).unref();
