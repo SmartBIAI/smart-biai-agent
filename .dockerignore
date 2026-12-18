@@ -10,6 +10,7 @@
 !web-access.mjs
 !web-sessions.mjs
 !account-tags.mjs
+!social-data.mjs
 !automation.mjs
 !automation-draft.mjs
 !content-operations.mjs
@@ -29,12 +30,16 @@
 !web/content-operations.js
 !web/recording.js
 !web/styles.css
+!web/workbench.css
 !web/login.html
 !web/login.js
 !web/login.css
 !web/tutorial.html
 !web/tutorial.js
 !web/tutorial.css
+!web/brand/
+!web/brand/*.png
+!web/brand/favicon.ico
 !web/demo-assets/
 !web/demo-assets/sample-video.mp4
 !web/demo-assets/sample-cover.jpg

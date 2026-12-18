@@ -2,10 +2,30 @@ import { models, imageModels, normalizeGenerationIntent } from './generation-mod
 export { models, imageModels };
 
 export const accounts = [
-  { id: '101', platform: 'TikTok', name: '品牌主号', alias: 'Brand Main', country: '美国', authStatus: 20, authorization: '已授权', expiry: '2028-01-14' },
-  { id: '102', platform: 'YouTube', name: '品牌视频频道', alias: 'Brand Studio', country: '美国', authStatus: 20, authorization: '已授权', expiry: '2028-03-20' },
-  { id: '103', platform: 'Instagram', name: '品牌生活馆', alias: 'Brand Life', country: '英国', authStatus: 40, authorization: '授权异常', expiry: null }
+  { id: '101', platform: 'TikTok', name: '品牌主号', alias: 'Brand Main', country: '美国', authStatus: 20, authorization: '已授权', expiry: '2028-01-14', followersCount: 12500, followerDetail: {
+    audienceCountry: [{ country: 'US', percentage: 0.72 }, { country: 'CA', percentage: 0.18 }, { country: 'GB', percentage: 0.1 }],
+    audienceGender: [{ gender: 'Female', percentage: 0.58 }, { gender: 'Male', percentage: 0.42 }]
+  } },
+  { id: '102', platform: 'YouTube', name: '品牌视频频道', alias: 'Brand Studio', country: '美国', authStatus: 20, authorization: '已授权', expiry: '2028-03-20', followersCount: 3600 },
+  { id: '103', platform: 'Instagram', name: '品牌生活馆', alias: 'Brand Life', country: '英国', authStatus: 40, authorization: '授权异常', expiry: null },
+  { id: '104', platform: 'Facebook', name: '品牌活动页', alias: 'Brand Events', country: '德国', authStatus: 20, authorization: '已授权', expiry: '2028-05-10', followersCount: 0 }
 ];
+
+const sampleWorks = [
+  { id: 'sample-101-1', accountId: '101', title: '从零开始布置一张办公桌', description: '用三个镜头展示桌面布置前后的变化。', publishTime: Date.UTC(2026, 11, 6, 10), ai: false,
+    metrics: { views: 8460, likes: 316, comments: 24, shares: 16, reach: 7200, favorites: 49, newFollowers: 12, profileViews: 84, websiteClicks: 11, fullVideoWatchedRate: 0.42, totalTimeWatched: 64348, averageTimeWatched: 7.61 } },
+  { id: 'sample-101-2', accountId: '101', title: '今天的工作台', description: '记录一段日常使用场景。', publishTime: Date.UTC(2026, 11, 2, 10), ai: true,
+    metrics: { views: 2350, likes: 95, comments: 0, shares: 8 } },
+  { id: 'sample-102-1', accountId: '102', title: '桌面收纳入门', description: '演示整理桌面的第一步。', publishTime: Date.UTC(2026, 11, 5, 10), ai: false, metrics: {} }
+];
+
+export function mockAccountWorks(accountId, pageNo) {
+  const works = sampleWorks.filter(item => item.accountId === accountId);
+  const list = works.slice((pageNo - 1) * 20, pageNo * 20).map(item => ({
+    ...item, videoUrl: './demo-assets/sample-video.mp4', thumbnailUrl: './demo-assets/sample-cover.jpg'
+  }));
+  return { list, total: works.length, hasMore: pageNo * 20 < works.length };
+}
 
 export function generationResult(id, completedAt) {
   return {

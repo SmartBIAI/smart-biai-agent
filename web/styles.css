@@ -194,6 +194,13 @@ input::placeholder, textarea::placeholder { color: #777b90; }
 .account-page-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 22px; flex-shrink: 0; }
 .account-page-heading .page-title { margin: 0; }
 .account-page-heading > .button { flex-shrink: 0; }
+.account-page-actions, .account-work-toolbar, .account-work-tabs { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.account-page-actions { justify-content: flex-end; flex-shrink: 0; }
+.account-work-toolbar { justify-content: space-between; }
+.account-work-tabs .button { min-height: 30px; padding: 5px 8px; font-size: 12px; }
+.account-work-tabs .button[aria-pressed=true] { background: var(--soft); border-color: #dcd3fb; color: var(--accent-dark); }
+.account-work-status { padding-top: 5px; }
+.account-sync-status { flex-shrink: 0; margin: -10px 0 10px; }
 .account-panel { position: relative; }
 .account-panel > .account-batch-bar { flex-shrink: 0; }
 .account-panel .toolbar { gap: 10px; }
@@ -305,6 +312,7 @@ tr.selected-row td { background: #f1eeff; }
 .platform.tiktok { color: white; background: #1a1b29; }
 .platform.youtube { background: #ffe6e8; color: #d11f36; font-size: 13px; }
 .platform.instagram { background: #ffe9f1; color: #aa126e; }
+.platform.facebook { background: #e8f1fe; color: #1261bd; }
 .badge { display: inline-flex; align-items: center; gap: 5px; width: fit-content; border-radius: 6px; padding: 3px 7px; font-size: 11px; font-weight: 690; line-height: 1.4; white-space: nowrap; }
 .badge span { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .badge.purple { background: #eeebff; color: #5137b7; }
@@ -318,8 +326,14 @@ tr.selected-row td { background: #f1eeff; }
 .account-summary .platform { width: 39px; height: 39px; font-size: 22px; }
 .account-summary h2 { font-size: 20px; }
 .account-summary p { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.account-summary > div { min-width: 0; overflow-wrap: anywhere; }
+.account-avatar { position: relative; display: inline-flex; flex-shrink: 0; }
+.account-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 8px; object-fit: cover; }
 .account-meta { display: flex; gap: 12px; justify-content: space-between; align-items: center; color: var(--muted); font-size: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .account-meta strong { margin-left: 4px; color: var(--ink); }
+.account-tags-summary { display: flex; align-items: center; gap: 8px; padding: 8px 0; }
+.account-tags-summary .account-label-heading { margin: 0; flex-shrink: 0; }
+.account-tags-summary .account-detail-tags { min-width: 0; max-height: 45px; padding-bottom: 0; }
 .section-label { color: var(--accent-dark); font-weight: 700; padding: 14px 0 8px; }
 .section-label span { display: inline-block; color: var(--accent-dark); background: var(--soft); border-radius: 15px; padding: 1px 6px; margin-left: 4px; font-size: 11px; }
 .works { margin-top: 9px; }
@@ -327,6 +341,23 @@ tr.selected-row td { background: #f1eeff; }
 .work-row > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .work-row strong { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .work-row small { display: block; margin-top: 3px; }
+.work-row .text-button { flex-shrink: 0; }
+.work-metrics { display: flex; flex-wrap: wrap; gap: 2px 9px; color: var(--muted); font-size: 11px; margin-top: 5px; }
+.work-metrics b { color: var(--ink); font-weight: 650; }
+.account-data-dialog .detail-title h2 { min-width: 0; overflow-wrap: anywhere; }
+.account-data-dialog .detail-title form { flex-shrink: 0; }
+.account-data-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); gap: 8px; margin: 12px 0; }
+.account-data-grid > div { background: #f7f6fc; border-radius: 8px; padding: 9px; overflow-wrap: anywhere; }
+.account-data-grid dt { color: var(--muted); font-size: 12px; }
+.account-data-grid dd { margin: 3px 0 0; font-weight: 650; }
+.audience-section { margin-top: 15px; }
+.audience-section ul { display: grid; gap: 5px; padding: 0; margin: 8px 0; list-style: none; }
+.audience-section li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(55px, 1fr) 56px; align-items: center; gap: 9px; font-size: 13px; }
+.audience-section li span { overflow-wrap: anywhere; }
+.audience-section meter { width: 100%; accent-color: var(--accent); }
+.audience-section li strong { text-align: right; }
+.work-description { margin: 8px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.work-data-heading { margin: 12px 0 4px; }
 .thumbnail { display: inline-grid; position: relative; place-items: center; width: 58px; height: 39px; flex-shrink: 0; overflow: hidden; border-radius: 7px; background: #eae6f9; color: #7065ac; }
 .thumbnail img { position: absolute; inset: 0; height: 100%; width: 100%; object-fit: cover; }
 .empty { padding: 34px 12px; display: grid; justify-items: center; text-align: center; gap: 8px; color: var(--ink); }
@@ -417,7 +448,7 @@ tr.selected-row td { background: #f1eeff; }
   .accounts-page, .tasks-page { padding-top: 12px; padding-bottom: 12px; }
   .accounts-page > .page-title, .tasks-page > .page-title { margin-bottom: 12px; }
   .accounts-page > .page-title p, .tasks-page > .page-title p { margin-top: 5px; font-size: 12px; }
-  .account-layout { grid-template-rows: minmax(0, .9fr) minmax(0, 1.1fr); gap: 10px; }
+  .account-layout { grid-template-rows: minmax(0, .8fr) minmax(0, 1.2fr); gap: 10px; }
   .account-panel .toolbar { padding: 8px; gap: 6px; }
   .account-panel .search { flex-basis: 100%; }
   .task-panel > .toolbar { padding: 8px; gap: 6px; }
@@ -426,6 +457,10 @@ tr.selected-row td { background: #f1eeff; }
   .account-summary { padding-bottom: 8px; gap: 8px; }
   .account-summary h2 { font-size: 17px; }
   .account-summary p { margin-top: 3px; font-size: 11px; }
+  .account-page-heading { align-items: flex-start; gap: 8px; }
+  .account-page-heading .page-title p { display: none; }
+  .account-page-actions { flex-shrink: 1; }
+  .account-page-actions .button { font-size: 12px; padding-inline: 7px; white-space: nowrap; }
   .account-meta { gap: 6px; padding-bottom: 8px; font-size: 11px; }
   .account-detail .section-label { padding-top: 8px; padding-bottom: 5px; }
   .account-detail > .field-note { font-size: 11px; }

@@ -53,8 +53,9 @@ export function createAccountTagControls({ document, request, notify, changed, g
   }
   function selectionHTML(id) { return `<input type="checkbox" data-select-account="${esc(id)}" aria-label="选择账号 ${esc(id)}"${selection.has(id) ? ' checked' : ''}>`; }
   function batchHTML() { return '<div id="account-batch-bar" class="account-batch-bar" hidden><strong data-selection-count></strong><button type="button" class="text-button" data-tag-action="bulk-add">添加标签</button><button type="button" class="text-button" data-tag-action="bulk-remove">移除标签</button><button type="button" class="text-button" data-tag-action="clear-selection">取消选择</button></div>'; }
-  function detailHTML(account) {
-    return `<div class="account-properties"><span>平台<strong>${esc(account.platform)}</strong></span><span>国家<strong>${esc(accountCountry(account).label)}</strong></span></div><div class="account-label-heading"><strong>账号标签</strong><button type="button" class="text-button" data-tag-action="edit-account" data-account-id="${esc(account.id)}"${data.scope ? '' : ' disabled'}>编辑标签</button></div><div class="account-detail-tags">${badges(account, 10)}</div>`;
+  function detailHTML(account, { showProperties = true } = {}) {
+    const properties = showProperties ? `<div class="account-properties"><span>平台<strong>${esc(account.platform)}</strong></span><span>国家<strong>${esc(accountCountry(account).label)}</strong></span></div>` : '';
+    return `${properties}<div class="account-label-heading"><strong>账号标签</strong><button type="button" class="text-button" data-tag-action="edit-account" data-account-id="${esc(account.id)}"${data.scope ? '' : ' disabled'}>编辑标签</button></div><div class="account-detail-tags">${badges(account, 10)}</div>`;
   }
   const colorOptions = color => Object.entries(tagColors).map(([value, name]) => `<option value="${value}"${value === color ? ' selected' : ''}>${name}</option>`).join('');
   function tagForm(tag, inline = false) {

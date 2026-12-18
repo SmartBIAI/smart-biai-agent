@@ -12,8 +12,7 @@ h1, h2, h3, p { margin: 0; }
 .login-shell { display: grid; grid-template-columns: minmax(460px, 46%) minmax(0, 1fr); min-height: 100dvh; }
 .login-panel { display: flex; flex-direction: column; padding: 38px clamp(32px, 4.4vw, 78px) 26px; background: #fbfbfe; }
 .brand { display: inline-flex; align-items: center; gap: 11px; width: fit-content; font-size: 21px; font-weight: 760; letter-spacing: -.7px; }
-.brand-mark { display: grid; place-items: center; width: 39px; height: 39px; border-radius: 12px; background: #5142df; color: white; font-size: 25px; box-shadow: 0 5px 14px #5142df25; }
-.brand-agent { color: #70688b; font-weight: 450; }
+.brand-mark { display: block; width: 39px; height: 39px; border-radius: 10px; object-fit: contain; }
 .login-content { width: min(100%, 380px); margin: auto; padding: 65px 0 72px; }
 .eyebrow { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; color: #6b638e; margin-bottom: 19px; }
 .eyebrow span, .story-tag span { width: 6px; height: 6px; border-radius: 50%; background: #8d7af4; }

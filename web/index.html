@@ -6,13 +6,16 @@
   <meta name="theme-color" content="#f5f6fa">
   <meta name="biai-version" content="__BIAI_VERSION__">
   <title>BIAI Agent · Smart BIAI 工作台</title>
+  <link rel="icon" href="./brand/favicon.ico">
+  <link rel="apple-touch-icon" href="./brand/biai-logo-256.png">
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./workbench.css">
   <script type="module" src="./app.js"></script>
 </head>
 <body>
   <div class="shell">
     <aside class="sidebar">
-      <a class="brand" href="#agent"><span class="brand-mark" aria-hidden="true">B</span><span>Smart BIAI<small>工作台 · v__BIAI_VERSION__</small></span></a>
+      <a class="brand" href="#agent" title="Smart BIAI 工作台 · v__BIAI_VERSION__"><img class="brand-mark" src="./brand/biai-logo-64.png" srcset="./brand/biai-logo-128.png 2x" alt="" width="36" height="36"><span>BIAI Agent</span></a>
       <nav id="navigation" aria-label="主导航"></nav>
       <div class="sidebar-footer"><a href="https://www.biaibiai.com/" target="_blank" rel="noreferrer">访问 Smart BIAI ↗</a></div>
     </aside>
@@ -21,8 +24,11 @@
       <main id="main" tabindex="-1"><p class="loading">正在启动工作台…</p></main>
     </div>
   </div>
+  <nav id="mobile-navigation" class="mobile-navigation" aria-label="移动端主导航" hidden></nav>
+  <dialog id="mobile-more" class="video-dialog mobile-more" aria-labelledby="mobile-more-title"></dialog>
   <dialog id="video-dialog" class="video-dialog" aria-labelledby="video-dialog-title"></dialog>
   <dialog id="image-dialog" class="video-dialog image-dialog" aria-labelledby="image-dialog-title"></dialog>
+  <dialog id="account-data-dialog" class="video-dialog account-data-dialog" aria-labelledby="account-data-title"></dialog>
   <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>

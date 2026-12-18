@@ -15,7 +15,7 @@ const icons = {
   campaigns: '<path d="M3 10v4h4l11 5V5L7 10zM7 14l2 6h4l-2-4M21 9v6"/>',
   settings: '<circle cx="12" cy="12" r="3"/><path d="M10 3h4l1 3 3 1 3 3v4l-3 3-3 1-1 3h-4l-1-3-3-1-3-3v-4l3-3 3-1z"/>',
   arrow: '<path d="M5 12h14m-5-5 5 5-5 5"/>',
-  send: '<path d="M4 4l17 8-17 8 3-8-3-8zm3 8h14"/>',
+  send: '<path d="M12 19V5m-6 6 6-6 6 6"/>',
   video: '<rect x="3" y="5" width="13" height="14" rx="3"/><path d="m16 10 5-3v10l-5-3"/>',
   play: '<path d="m9 5 11 7-11 7z"/>',
   plus: '<path d="M12 5v14m-7-7h14"/>',
@@ -24,17 +24,39 @@ const icons = {
   search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.1"/>',
-  link: '<path d="M13 11a3 3 0 0 0-4.5 0l-3 3a3 3 0 1 0 4 4l1.5-1.5m0-3a3 3 0 0 0 4.5 0l3-3a3 3 0 1 0-4-4L13 8"/>'
+  link: '<path d="M13 11a3 3 0 0 0-4.5 0l-3 3a3 3 0 1 0 4 4l1.5-1.5m0-3a3 3 0 0 0 4.5 0l3-3a3 3 0 1 0-4-4L13 8"/>',
+  sparkle: '<path d="M12 2c.7 6 3.3 8.6 9 10-5.7 1.4-8.3 4-9 10-1.2-6-4-8.6-10-10 6-1.4 8.8-4 10-10ZM20 2v5m-2.5-2.5h5"/>',
+  more: '<rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.4"/>',
+  dots: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
+  sidebar: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>',
+  back: '<path d="m15 5-7 7 7 7"/>', chevron: '<path d="m9 5 7 7-7 7"/>',
+  diagonal: '<path d="M6 18 18 6M9 6h9v9"/>',
+  clip: '<path d="m20 11-8 8a5 5 0 1 1-7-7l9-9a3.4 3.4 0 0 1 4.8 4.8L10 16.6a1.6 1.6 0 1 1-2.3-2.3l8-8"/>',
+  refresh: '<path d="M20 9A8 8 0 0 0 6 6L3 9m0-5v5h5m-4 6a8 8 0 0 0 14 3l3-3m0 5v-5h-5"/>',
+  tag: '<path d="m4 13 9-9h6l2 2v6l-9 9a2 2 0 0 1-3 0l-5-5a2 2 0 0 1 0-3Z"/><circle cx="16.5" cy="8.5" r="1"/>',
+  copy: '<rect x="8" y="7" width="12" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h2"/>',
+  heart: '<path d="M12 21 4.5 13.6C-.5 8.6 6.7 2.2 12 8c5.3-5.8 12.5.6 7.5 5.6Z"/>',
+  comment: '<path d="M4 5h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H8l-5 3V7a2 2 0 0 1 1-2Z"/>',
+  share: '<path d="m21 10-8-7v5C6 8 3 12 3 19c2-4 6-6 10-6v5z"/>',
+  bookmark: '<path d="M6 4h12v17l-6-4-6 4z"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>',
+  edit: '<path d="m13 6 5 5m-12 8-2 1 1-6L16 3l5 5L10 19z"/>'
 };
 
 const icon = (name, size = 19) => `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round">${icons[name]}</svg>`;
 const appPath = new URL('.', import.meta.url).pathname;
 const conversationKey = appPath === '/' ? 'biai' : `biai:${appPath}`;
-const pages = { agent: 'BIAI Agent', accounts: '社媒账号', projects: '项目管理', campaigns: '推广计划', automation: '自动化任务', tasks: '发布任务', settings: '连接设置' };
+const pages = { agent: '智能助手', accounts: '社媒账号', projects: '项目管理', campaigns: '推广计划', automation: '自动化任务', tasks: '发布任务', settings: '连接设置' };
 const main = document.querySelector('#main');
 const navigation = document.querySelector('#navigation');
+const shell = main.closest('.shell');
+const breadcrumb = document.querySelector('#breadcrumb');
+const narrowLayout = window.matchMedia?.('(max-width: 860px)');
+const mobileNavigation = document.querySelector('#mobile-navigation');
+const moreDialog = document.querySelector('#mobile-more');
 const videoDialog = document.querySelector('#video-dialog');
 const imageDialog = document.querySelector('#image-dialog');
+const accountDataDialog = document.querySelector('#account-data-dialog');
 const zoneLabels = {
   'Asia/Shanghai': '上海', 'Asia/Tokyo': '东京', 'America/New_York': '纽约',
   'America/Los_Angeles': '洛杉矶', 'Europe/London': '伦敦', UTC: 'UTC'
@@ -49,11 +71,13 @@ const pubStatuses = {
 const state = {
   page: '', accounts: [], models: [], imageModels: [], settings: {}, generations: [], images: [], publications: [],
   chat: [], drafts: new Map(), intentBusy: false, agentPending: false, formBusy: 0, uploadBusy: false, attachments: [], accountId: '', accountFilter: '', accountSearch: '',
-  accountCountry: '', accountRows: 20, workRows: 20, worksAccountId: '',
+  accountCountry: '', accountRows: 20, workRows: 20, worksAccountId: '', workTab: 'history', historyWorks: null, accountSync: null, socialSync: null, accountDetailOpen: false, accountBatch: false,
   taskTab: 'all', taskId: '', taskSearch: '', taskAccount: '', taskRows: 20, loaded: false,
   mode: sessionStorage.getItem(`${conversationKey}-mode`) === 'live' ? 'live' : 'mock', issues: {},
   history: [], conversation: null, historyBusy: false
 };
+let nextSocialRead = 0;
+let socialReadVersion = 0;
 const modeSelect = document.querySelector('#run-mode');
 const automationControls = createAutomationControls({ document, main, request, notify, escape: esc, formatDate: dateFormat,
   context: () => ({ page: state.page, mode: state.mode, accounts: state.accounts, models: state.models, zone: defaultZone(), chat: state.chat, mayPublish }),
@@ -293,54 +317,141 @@ function notify(message) {
 
 function navigate() {
   const hash = location.hash.slice(1).split('/');
+  const previousPage = state.page;
+  const wasAccountDetail = state.accountDetailOpen;
   state.page = Object.hasOwn(pages, hash[0]) ? hash[0] : 'agent';
+  const accountRoute = state.page === 'accounts' && hash[1];
+  state.accountDetailOpen = Boolean(accountRoute);
   if (state.page === 'tasks' && hash[1]) {
     state.taskId = hash[1] === 'images' ? '' : hash[1];
     state.taskTab = hash[1] === 'images' ? 'image' : 'all';
     state.taskAccount = '';
     state.taskSearch = '';
   }
-  if (state.page === 'accounts' && findAccount(hash[1])) {
+  if (accountRoute && findAccount(hash[1])) {
     state.accountId = hash[1];
-    state.accountFilter = '';
-    state.accountSearch = '';
-    state.accountCountry = '';
-    accountTagControls.resetFilters();
+    if (!history.state?.accountFromList) {
+      state.accountFilter = '';
+      state.accountSearch = '';
+      state.accountCountry = '';
+      accountTagControls.resetFilters();
+    }
   }
-  navigation.innerHTML = Object.entries(pages).map(([key, label]) => `<a href="#${key}"${key === state.page ? ' aria-current="page"' : ''}>${icon(key)}<span>${label}</span></a>`).join('');
-  document.querySelector('#breadcrumb').textContent = pages[state.page];
+  renderNavigation();
   if (!state.loaded) return;
+  if (state.page === 'accounts' && previousPage === 'accounts' && main.querySelector('.accounts-page') && (wasAccountDetail || state.accountDetailOpen)) {
+    const search = document.querySelector('#account-search');
+    if (search.value !== state.accountSearch) search.value = state.accountSearch;
+    updateAccounts();
+    resizeListPanels();
+    focusAccountRoute();
+    return;
+  }
   if (state.page === 'automation') { automationControls.render(hash[1], hash[2]); return; }
   if (['projects','campaigns'].includes(state.page)) { contentControls.render(state.page,hash[1]); return; }
   ({ agent: renderAgent, accounts: renderAccounts, tasks: renderTasks, settings: renderSettings })[state.page]();
 }
+
+function renderNavigation() {
+  const navLink = (key, label) => `<a href="#${key}" title="${pages[key]}"${key === state.page ? ' aria-current="page"' : ''}>${icon(key === 'agent' ? 'sparkle' : key)}<span>${label}</span></a>`;
+  navigation.innerHTML = Object.entries(pages).map(([key, label]) => navLink(key, label)).join('');
+  breadcrumb.textContent = pages[state.page];
+  shell.dataset.page = state.page;
+  shell.classList.toggle('account-route-open', state.accountDetailOpen);
+  const tabs = [['agent','助手'], ['accounts','账号'], ['projects','项目'], ['tasks','任务']];
+  mobileNavigation.innerHTML = tabs.map(([key, label]) => navLink(key, label)).join('') + `<button id="open-more" aria-haspopup="dialog"${tabs.some(([key]) => key === state.page) ? '' : ' class="active"'}>${icon('more')}<span>更多</span></button>`;
+}
+
+function focusAccountRoute() {
+  if (!narrowLayout?.matches) return;
+  const target = state.accountDetailOpen ? main.querySelector('.account-route-heading h1') : main.querySelector('.account-page-heading h1');
+  target?.setAttribute('tabindex', '-1');
+  target?.focus({ preventScroll: true });
+}
+
+function selectAccount(id) {
+  state.accountId = id;
+  if (narrowLayout?.matches) {
+    if (!state.accountDetailOpen) history.pushState({ accountFromList: true }, '', `#accounts/${encodeURIComponent(id)}`);
+    navigate();
+  } else {
+    if (state.accountDetailOpen) history.replaceState(history.state, '', `#accounts/${encodeURIComponent(id)}`);
+    updateAccounts();
+  }
+}
+
+function returnToAccounts() {
+  if (history.state?.accountFromList) history.back();
+  else location.replace('#accounts');
+}
+
+function openMobileSheet(title, options) {
+  moreDialog.innerHTML = `<div class="detail-title"><h2 id="mobile-more-title">${title}</h2><form method="dialog"><button class="icon-button" aria-label="关闭${title}" autofocus>${icon('close')}</button></form></div><div class="mobile-more-options">${options}</div>`;
+  moreDialog.showModal();
+}
+
+document.body.classList.add('workbench-ui');
+breadcrumb.insertAdjacentHTML('beforebegin', `<button type="button" id="sidebar-toggle" class="icon-button" aria-controls="navigation">${icon('sidebar',21)}</button><a class="mobile-brand" href="#agent"><img src="${appPath}brand/biai-logo-64.png" srcset="${appPath}brand/biai-logo-128.png 2x" width="30" height="30" alt=""><span>BIAI Agent</span></a>`);
+const sidebarToggle = document.querySelector('#sidebar-toggle');
+function setSidebar(collapsed) {
+  shell.classList.toggle('sidebar-collapsed', collapsed);
+  sidebarToggle.setAttribute('aria-expanded', String(!collapsed));
+  sidebarToggle.setAttribute('aria-label', collapsed ? '展开导航' : '收起导航');
+  sidebarToggle.title = sidebarToggle.getAttribute('aria-label');
+  sessionStorage.setItem(`${conversationKey}-nav-collapsed`, String(collapsed));
+  resizeListPanels();
+}
+setSidebar(sessionStorage.getItem(`${conversationKey}-nav-collapsed`) === 'true');
+sidebarToggle.addEventListener('click', () => setSidebar(!shell.classList.contains('sidebar-collapsed')));
+mobileNavigation.hidden = false;
+mobileNavigation.addEventListener('click', event => {
+  if (!event.target.closest('#open-more')) return;
+  const options = ['campaigns', 'automation', 'settings'];
+  openMobileSheet('更多功能', `${options.map(key => `<a href="#${key}">${icon(key)}${pages[key]}${icon('chevron',16)}</a>`).join('')}<a href="${appPath}tutorial.html" target="_blank" rel="noopener">${icon('info')}使用教程${icon('diagonal',16)}</a><button type="button" data-mobile-mode>${icon('refresh')}切换到${state.mode === 'mock' ? '真实模式' : '模拟模式'}</button><a href="https://www.biaibiai.com/" target="_blank" rel="noreferrer">${icon('link')}访问 Smart BIAI${icon('diagonal',16)}</a>${state.access?.required ? '<button type="button" data-mobile-logout>退出登录</button>' : ''}`);
+});
+moreDialog.addEventListener('click', event => {
+  const control = event.target.closest('a, [data-mobile-logout], [data-mobile-mode], [data-account-shortcut]');
+  if (!control) return;
+  moreDialog.close();
+  if (control.hasAttribute('data-mobile-logout')) document.querySelector('#logout').click();
+  if (control.hasAttribute('data-mobile-mode')) {
+    modeSelect.value = state.mode === 'mock' ? 'live' : 'mock';
+    modeSelect.dispatchEvent(new Event('change'));
+  }
+  if (control.dataset.accountShortcut === 'profile') showAccountProfile(findAccount(state.accountId));
+  if (control.dataset.accountShortcut === 'tags') document.querySelector('.account-tags-summary [data-tag-action=edit-account]')?.click();
+});
+narrowLayout?.addEventListener('change', () => { if (!narrowLayout.matches && moreDialog.open) moreDialog.close(); resizeListPanels(); });
 
 function heading(title, subtitle) {
   return `<div class="page-title"><h1>${title}</h1><p>${subtitle}</p></div>`;
 }
 
 const prompts = [
-  ['accounts', '查询社媒账号', '查看美国区 TikTok 账号', '查询美国区的 TikTok 账号'],
-  ['video', '生成 AI 视频', '从一段描述创建视频', '生成一支 6 秒竖屏的陶瓷马克杯产品视频'],
-  ['image', '生成 AI 图片', '创作产品图、海报或封面', '生成一张简洁的陶瓷马克杯产品海报'],
-  ['clock', '安排作品发布', '预览文案并选择发布时间', '生成一支 6 秒竖屏的陶瓷马克杯产品视频，明早 9 点发到品牌主号'],
-  ['projects','管理项目资料','从产品信息开始','帮我创建一个新的产品推广项目'],
-  ['campaigns','制定推广计划','配置账号、内容排期和自动化','请帮我根据项目资料制定一个推广计划']
+  ['accounts', '查询社媒账号', '查询美国区的 TikTok 账号'],
+  ['video', '生成 AI 视频', '生成一支 6 秒竖屏的陶瓷马克杯产品视频'],
+  ['image', '生成 AI 图片', '生成一张简洁的陶瓷马克杯产品海报'],
+  ['tasks', '安排作品发布', '生成一支 6 秒竖屏的陶瓷马克杯产品视频，明早 9 点发到品牌主号'],
+  ['projects','管理项目资料','帮我创建一个新的产品推广项目'],
+  ['campaigns','制定推广计划','请帮我根据项目资料制定一个推广计划']
 ];
 
 function renderAgent() {
   main.innerHTML = `<section class="agent-page">
-    <div class="agent-header"><div>${heading('BIAI Agent', '查询社媒账号、生成图片与视频，并安排发布。')}</div><div class="agent-actions"><select id="conversation-history" aria-label="历史对话"></select><button class="button quiet" data-action="new-chat">${icon('plus', 17)} 新对话</button></div></div>
+    <div class="agent-header"><div class="agent-actions"><label class="history-control">${icon('clock',20)}<select id="conversation-history" aria-label="历史对话"></select></label><button class="button quiet" data-action="new-chat" aria-label="新对话">${icon('plus', 19)}<span>新对话</span></button></div></div>
     ${state.issues.ai ? `<div class="agent-issue" role="status">${esc(state.issues.ai)} <a href="#settings">连接设置</a></div>` : ''}
+    <div class="agent-intro" hidden><div class="welcome-mark"><img src="${appPath}brand/biai-logo-256.png" srcset="${appPath}brand/biai-logo-512.png 2x" width="142" height="142" alt=""></div><h1>今天想做什么？</h1></div>
     <div class="chat-scroll" id="chat-scroll" aria-live="polite"></div>
     <div class="composer-wrap"><div id="attached"></div><p id="upload-status" class="field-note" role="status" hidden></p>
     <input type="file" id="attachment-files" accept=".jpg,.jpeg,.png,.webp,.mp4,.mov,.mp3,.wav" multiple hidden>
     <form id="composer" class="composer">
-      <button type="button" data-action="upload" class="icon-button attach" title="上传图片、视频或音频" aria-label="添加文件">${icon('link', 21)}</button>
-      <textarea name="message" rows="1" maxlength="2000" aria-label="给 BIAI Agent 发消息" placeholder="${esc(prompts[0][3])}" aria-describedby="composer-tab-hint"></textarea>
-      <span id="composer-tab-hint" class="tab-hint">按 <kbd>Tab</kbd> 填入</span>
-      <button class="send" aria-label="发送消息" title="发送消息">${icon('send', 20)}</button>
-    </form><div class="compose-foot">${state.mode === 'live' ? '真实模式 · 生成和发布需要分别确认。' : '模拟模式 · 可体验生成和发布流程。'}</div></div>
+      <textarea name="message" rows="2" maxlength="2000" aria-label="给 BIAI Agent 发消息" placeholder="描述你的任务，或上传素材…" aria-describedby="composer-tab-hint"></textarea>
+      <div class="composer-actions"><button type="button" data-action="upload" class="attach" title="上传图片、视频或音频" aria-label="添加文件">${icon('clip', 21)}<span>添加文件</span></button>
+      <span id="composer-tab-hint" class="tab-hint">按 <kbd>Tab</kbd> 填入示例</span>
+      <button class="send" aria-label="发送消息" title="发送消息">${icon('send', 23)}</button></div>
+    </form></div>
+    <div class="agent-shortcuts" hidden><div class="prompt-grid">${prompts.map(([symbol, title, message]) => `<button class="prompt" data-action="prompt" data-prompt-kind="${symbol}" data-message="${esc(message)}"><span class="prompt-icon">${icon(symbol,23)}</span><strong>${title}</strong>${icon('diagonal', 17)}</button>`).join('')}</div><div id="agent-recent"></div></div>
+    <p class="compose-foot">${state.mode === 'live' ? '真实模式下，生成和发布需要分别确认。' : '模拟模式下，生成和发布不会实际执行'}</p>
   </section>`;
   renderChat();
   renderAttached();
@@ -497,8 +608,16 @@ function chatForDisplay() {
 function renderChat() {
   const box = document.querySelector('#chat-scroll');
   if (!box) return;
+  const page = box.closest('.agent-page');
+  const emptyConversation = !state.chat.length;
+  page.classList.toggle('empty-conversation', emptyConversation);
+  page.querySelector('.agent-intro').hidden = !emptyConversation;
+  page.querySelector('.agent-shortcuts').hidden = !emptyConversation;
+  box.hidden = emptyConversation;
   if (!state.chat.length) {
-    box.innerHTML = `<div class="welcome"><div class="agent-symbol">${icon('agent', 30)}</div><h2>今天想做什么？</h2><p>从项目推广、账号查询到生成与发布，在同一个对话里完成。</p><div class="prompt-grid">${prompts.map(([symbol, title, detail, message]) => `<button class="prompt" data-action="prompt" data-prompt-kind="${symbol}" data-message="${esc(message)}"><span class="prompt-icon">${icon(symbol)}</span><strong>${title}</strong><small>${detail}</small>${icon('arrow', 16)}</button>`).join('')}</div>${recentVideos()}</div>`;
+    box.innerHTML = '';
+    const recent = recentVideos();
+    page.querySelector('#agent-recent').innerHTML = recent ? `<details class="agent-recent"><summary>最近生成的视频</summary>${recent}</details>` : '';
     return;
   }
   const latestAutomation = state.chat.findLast(item => ['draft','saved'].includes(item.automation?.kind));
@@ -535,7 +654,7 @@ function assistant(content) {
 }
 
 function accountCards(accounts) {
-  return `<div class="account-cards">${accounts.map(account => `<a class="account-card" href="#accounts/${esc(account.id)}">${platformIcon(account.platform)}<span><strong>${esc(account.name)}</strong><small>${esc(account.platform)} · ${esc(accountCountry(account).label)} · ID ${esc(account.id)}</small><span class="account-tag-list">${accountTagControls.tagsFor(account).map(tag => `<span class="account-tag tag-${esc(tag.color)}">${esc(tag.name)}</span>`).join('')}</span></span>${badge(account.authorization, account.authorization === '已授权' ? 'green' : 'orange')}${icon('arrow', 15)}</a>`).join('')}</div>`;
+  return `<div class="account-cards">${accounts.map(account => `<a class="account-card" href="#accounts/${esc(account.id)}">${accountAvatar(account)}<span><strong>${esc(account.name)}</strong><small>${esc(account.platform)} · ${esc(accountCountry(account).label)} · ID ${esc(account.id)}${account.followersCount == null ? '' : ` · 粉丝 ${formatMetric(account.followersCount)}`}</small><span class="account-tag-list">${accountTagControls.tagsFor(account).map(tag => `<span class="account-tag tag-${esc(tag.color)}">${esc(tag.name)}</span>`).join('')}</span></span>${badge(account.authorization, account.authorization === '已授权' ? 'green' : 'orange')}${icon('arrow', 15)}</a>`).join('')}</div>`;
 }
 
 function recentVideos(showMany = false, intent = {}) {
@@ -621,12 +740,12 @@ function renderImageDialog(id, index) {
   imageDialog.showModal();
 }
 
-function videoPreview(video) {
-  return `<div class="media-preview"><video controls playsinline preload="metadata" src="${esc(video.url)}"${video.coverUrl ? ` poster="${esc(video.coverUrl)}"` : ''} aria-label="视频预览"></video><div class="media-meta"><span>${video.mode === 'mock' ? '示例视频' : 'Smart BIAI 生成视频'}</span><a href="${esc(video.url)}" rel="noreferrer" target="_blank">打开视频 ↗</a></div><p class="form-error" data-media-error hidden>浏览器未能加载视频，请检查网络或刷新源链接。</p></div>`;
+function videoPreview(video, label = video.mode === 'mock' ? '示例视频' : 'Smart BIAI 生成视频') {
+  return `<div class="media-preview"><video controls playsinline preload="metadata" src="${esc(video.url)}"${video.coverUrl ? ` poster="${esc(video.coverUrl)}"` : ''} aria-label="视频预览"></video><div class="media-meta"><span>${esc(label)}</span><a href="${esc(video.url)}" rel="noreferrer" target="_blank">打开视频 ↗</a></div><p class="form-error" data-media-error hidden>浏览器未能加载视频，请检查网络或刷新源链接。</p></div>`;
 }
 
 function platformIcon(platform) {
-  const symbols = { TikTok: '♪', YouTube: '▶', Instagram: '◎' };
+  const symbols = { TikTok: '♪', Facebook: 'f', YouTube: '▶', Instagram: '◎' };
   const known = Object.hasOwn(symbols, platform);
   return `<span aria-hidden="true" class="platform ${known ? platform.toLowerCase() : ''}">${known ? symbols[platform] : '•'}</span>`;
 }
@@ -693,6 +812,30 @@ function thumbnail(url) {
 }
 
 const listBatchSize = 20;
+const workMetrics = {
+  views: '播放', likes: '点赞', comments: '评论', shares: '分享', reach: '展示', favorites: '收藏',
+  newFollowers: '新增粉丝', profileViews: '主页访问', websiteClicks: '网站点击', appDownloadClicks: '应用下载',
+  fullVideoWatchedRate: '完播率', totalTimeWatched: '总播放时长', averageTimeWatched: '平均播放时长'
+};
+const workMetricIcons = { views: 'play', likes: 'heart', comments: 'comment', shares: 'share', favorites: 'bookmark' };
+const metricNumber = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 2 });
+const metricPercent = new Intl.NumberFormat('zh-CN', { style: 'percent', maximumFractionDigits: 2 });
+
+function formatMetric(value, key) {
+  if (value == null) return '—';
+  if (key === 'fullVideoWatchedRate') return metricPercent.format(value);
+  const number = metricNumber.format(typeof value === 'string' ? BigInt(value) : value);
+  return key === 'totalTimeWatched' || key === 'averageTimeWatched' ? `${number} 秒` : number;
+}
+
+function accountDate(timestamp) {
+  return timestamp ? new Intl.DateTimeFormat('zh-CN', { timeZone: defaultZone(), year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(timestamp) : '—';
+}
+
+function accountAvatar(account) {
+  return account.profileImage ? `<span class="account-avatar">${platformIcon(account.platform)}<img src="${esc(account.profileImage)}" alt="" loading="lazy" referrerpolicy="no-referrer"></span>` : platformIcon(account.platform);
+}
+
 function matchingAccounts() {
   return state.accounts.filter(account => accountTagControls.matches(account, state.accountSearch.trim()));
 }
@@ -709,7 +852,9 @@ function batchFooter(count, total, target) {
 function resizeListPanels() {
   const page = document.querySelector('.accounts-page, .tasks-page');
   if (page) {
-    page.style.height = `${Math.max(0, window.innerHeight - main.getBoundingClientRect().top - window.scrollY)}px`;
+    const mobileNav = narrowLayout?.matches && !state.accountDetailOpen ? mobileNavigation.offsetHeight : 0;
+    const height = window.innerHeight - main.getBoundingClientRect().top - window.scrollY - mobileNav;
+    page.style.height = `${Math.max(0, height)}px`;
     fillListPanel('account-table', 'accounts');
     fillListPanel('account-works', 'works');
     fillListPanel('task-table', 'tasks');
@@ -718,6 +863,7 @@ function resizeListPanels() {
 
 function fillListPanel(id, list) {
   requestAnimationFrame(() => {
+    if (list === 'works' && state.workTab === 'history') return;
     const container = document.getElementById(id);
     if (container?.clientHeight > 0 && container.scrollHeight <= container.clientHeight) {
       if (list === 'tasks') loadTaskBatch();
@@ -730,58 +876,192 @@ function renderAccounts() {
   state.accountRows = listBatchSize;
   state.workRows = listBatchSize;
   state.worksAccountId = '';
+  state.historyWorks = null;
   main.innerHTML = `<section class="page accounts-page">
-    <div class="account-page-heading">${heading('社媒账号', '按平台、国家和自定义标签管理账号及发布作品。')}<button type="button" class="button" data-tag-action="manage">管理标签</button></div>
-    ${state.issues.social ? `<p class="page-issue">${esc(state.issues.social)} <a href="#settings">连接设置</a></p>` : ''}
-    <div class="account-layout"><div class="panel account-panel"><div class="toolbar"><label class="search">${icon('search', 17)}<input id="account-search" aria-label="搜索账号" placeholder="搜索账号名称、别名或 ID" value="${esc(state.accountSearch)}"></label>
-      <div id="account-filter-controls" class="account-filter-controls">${accountTagControls.filtersHTML()}</div></div>${accountTagControls.batchHTML()}<div id="account-table" class="account-scroll" tabindex="0" role="region" aria-label="社媒账号列表"></div></div><aside id="account-detail" class="panel account-detail"></aside></div>
+    <div class="account-route-heading"><button type="button" class="icon-button" data-action="back-accounts" aria-label="返回社媒账号">${icon('back',24)}</button><h1>账号详情</h1><button type="button" class="icon-button" data-action="account-more" aria-label="更多账号操作" aria-haspopup="dialog">${icon('dots',21)}</button></div>
+    <div class="account-page-heading"><h1>社媒账号 <span id="account-total"></span></h1><div class="account-page-actions"><button type="button" class="button" data-tag-action="manage" aria-label="管理标签">${icon('tag',18)}<span>管理标签</span></button><button type="button" class="button primary" data-action="sync-accounts">${icon('refresh',18)}<span>同步账号</span></button></div></div>
+    <p id="account-issue" class="page-issue"${state.issues.social ? '' : ' hidden'}></p>
+    <p id="account-sync-status" class="field-note account-sync-status" aria-live="polite" hidden></p>
+    <div class="account-layout"><div class="panel account-panel${state.accountBatch ? ' batch-selecting' : ''}"><div class="toolbar"><label class="search">${icon('search', 18)}<input id="account-search" aria-label="搜索账号" placeholder="搜索账号、别名或 ID" value="${esc(state.accountSearch)}"></label>
+      <div class="account-filter-line"><div id="account-filter-controls" class="account-filter-controls">${accountTagControls.filtersHTML()}</div><button type="button" class="text-button mobile-batch" data-action="account-batch" aria-pressed="${state.accountBatch}">${state.accountBatch ? '完成' : '批量选择'}</button></div></div>${accountTagControls.batchHTML()}<div id="account-table" class="account-scroll" tabindex="0" role="region" aria-label="社媒账号列表"></div></div><aside id="account-detail" class="panel account-detail"></aside></div>
   </section>`;
   const selectedIndex = matchingAccounts().findIndex(account => account.id === state.accountId);
   if (selectedIndex >= listBatchSize) state.accountRows = Math.ceil((selectedIndex + 1) / listBatchSize) * listBatchSize;
+  renderAccountIssue();
   updateAccounts();
   resizeListPanels();
+  if (state.accountDetailOpen) focusAccountRoute();
 }
 
 function updateAccounts({ reset = false } = {}) {
-  if (reset) { state.accountRows = listBatchSize; state.workRows = listBatchSize; state.worksAccountId = ''; state.accountId = ''; accountTagControls.clearSelection(); }
+  if (reset) { state.accountRows = listBatchSize; state.workRows = listBatchSize; state.accountId = ''; accountTagControls.clearSelection(); }
   const list = matchingAccounts();
-  const account = list.find(item => item.id === state.accountId) ?? list[0];
+  const routeId = state.accountDetailOpen ? location.hash.slice(1).split('/')[1] : '';
+  const account = list.find(item => item.id === (routeId || state.accountId)) ?? (routeId && narrowLayout?.matches ? null : list[0]);
   state.accountId = account?.id ?? '';
   renderAccountRows(list, reset);
   const changedAccount = state.worksAccountId !== state.accountId;
   const scrollTop = changedAccount ? 0 : document.querySelector('#account-works')?.scrollTop || 0;
-  if (changedAccount) state.workRows = listBatchSize;
+  if (changedAccount) {
+    state.workRows = listBatchSize;
+    state.historyWorks = account ? { mode: state.mode, accountId: account.id, list: [], nextPage: 1, total: 0, hasMore: true } : null;
+  }
   state.worksAccountId = state.accountId;
   const detail = document.querySelector('#account-detail');
-  if (!account) { detail.innerHTML = empty('选择社媒账号', '账号详情会显示在这里。'); return; }
-  const works = accountWorks();
-  detail.innerHTML = `<div class="account-summary">${platformIcon(account.platform)}<div><h2>${esc(account.name)}</h2><p>${esc(account.platform)} · 账号 ID ${account.id}</p></div></div>
-    <div class="account-meta"><span>服务到期 <strong>${esc(account.expiry || '—')}</strong></span>${badge(account.authorization, account.authorization === '已授权' ? 'green' : 'orange')}</div>
-    ${accountTagControls.detailHTML(account)}
-    <div class="section-label">本应用发布作品 <span>${works.length}</span></div><p class="field-note">显示通过本应用确认发布成功的作品。</p>
+  if (!account) { detail.innerHTML = routeId ? empty('暂无账号资料', '返回列表后可以重新选择账号。') : empty('选择社媒账号', '点击左侧账号查看资料和作品。'); return; }
+  detail.innerHTML = `<div class="account-overview"><div class="account-summary">${accountAvatar(account)}<div class="account-summary-text"><div class="account-summary-name"><h2>${esc(account.name)}</h2>${badge(account.authorization, account.authorization === '已授权' ? 'green' : 'orange')}</div><p>${[account.alias, account.platform, accountCountry(account).label].filter(Boolean).map(esc).join(' · ')}</p></div><button type="button" class="button account-profile-action" data-action="account-profile">账号资料 ${icon('diagonal',15)}</button></div>
+    <div class="account-overview-meta"><span class="account-follower-count">粉丝 <strong>${formatMetric(account.followersCount)}</strong></span><div class="account-tags-summary">${accountTagControls.detailHTML(account, { showProperties: false })}</div></div></div>
+    <div class="account-work-toolbar"><div class="account-work-tabs" role="group" aria-label="作品来源"><button type="button" class="button" data-action="account-work-tab" data-tab="history" aria-pressed="${state.workTab === 'history'}">历史作品</button><button type="button" class="button" data-action="account-work-tab" data-tab="local" aria-pressed="${state.workTab === 'local'}">本工作台发布</button></div><button id="sync-works" type="button" class="text-button" data-action="sync-works"${state.workTab === 'history' ? '' : ' hidden'}>同步作品</button></div>
+    <p id="account-work-status" class="field-note account-work-status" aria-live="polite"></p>
     <div id="account-works" class="works account-scroll" tabindex="0" role="region" aria-label="账号作品列表"></div>`;
-  renderAccountWorks(works);
+  renderAccountWorks();
   document.querySelector('#account-works').scrollTop = scrollTop;
+  if (state.workTab === 'history' && state.historyWorks?.nextPage === 1 && !state.historyWorks.error) void loadHistoryWorks();
 }
 
 function renderAccountRows(list = matchingAccounts(), reset = false) {
   const container = document.querySelector('#account-table');
   const scrollTop = reset ? 0 : container.scrollTop;
   const visible = list.slice(0, state.accountRows);
-  container.innerHTML = list.length ? `<table class="account-table"><thead><tr><th class="account-select-cell"><input type="checkbox" data-select-accounts aria-label="选择已加载账号"></th><th>账号</th><th>平台</th><th>国家</th><th>标签</th><th>授权状态</th></tr></thead><tbody>${visible.map(item => `<tr${item.id === state.accountId ? ' class="selected-row"' : ''}><td class="account-select-cell">${accountTagControls.selectionHTML(item.id)}</td><td><button class="row-link" data-action="account" data-id="${esc(item.id)}">${platformIcon(item.platform)}<span><strong>${esc(item.name)}</strong><small>${esc(item.alias)}</small></span></button></td><td data-account-platform>${esc(item.platform)}</td><td data-account-country>${esc(accountCountry(item).label)}</td><td class="account-tags-cell">${accountTagControls.badges(item)}</td><td>${badge(item.authorization, item.authorization === '已授权' ? 'green' : 'orange')}</td></tr>`).join('')}</tbody></table>${batchFooter(visible.length, list.length, 'accounts')}` : empty('没有匹配的账号', '试试其他国家、平台、标签、名称或 ID。');
+  document.querySelector('#account-total').textContent = String(list.length);
+  container.innerHTML = list.length ? `<table class="account-table"><thead><tr><th class="account-select-cell"><input type="checkbox" data-select-accounts aria-label="选择已加载账号"></th><th>账号</th><th>平台</th><th>国家</th><th>粉丝</th><th>标签</th><th>授权状态</th></tr></thead><tbody>${visible.map(item => {
+    const country = esc(accountCountry(item).label);
+    const platform = esc(item.platform);
+    const tags = accountTagControls.badges(item);
+    const firstTag = accountTagControls.tagsFor(item)[0];
+    const mobileTag = firstTag ? `<span class="account-tag mobile-row-tag tag-${esc(firstTag.color)}">${esc(firstTag.name)}</span>` : '';
+    return `<tr${item.id === state.accountId ? ' class="selected-row"' : ''}><td class="account-select-cell">${accountTagControls.selectionHTML(item.id)}</td><td class="account-name-cell"><button class="row-link" data-action="account" data-id="${esc(item.id)}">${accountAvatar(item)}<span class="account-row-name"><span class="account-row-title"><strong>${esc(item.name)}</strong>${mobileTag}</span><small class="account-row-alias">${esc(item.alias)}</small><small class="mobile-account-context">${platformIcon(item.platform)}${platform} · ${country}</small></span></button></td><td class="account-platform-cell">${platformIcon(item.platform)} <span data-account-platform>${platform}</span></td><td data-account-country>${country}</td><td class="account-followers-cell"><strong>${formatMetric(item.followersCount)}</strong><span class="mobile-follower-label"> 粉丝</span></td><td class="account-tags-cell">${tags}</td><td class="account-auth-cell">${badge(item.authorization, item.authorization === '已授权' ? 'green' : 'orange')}</td></tr>`;
+  }).join('')}</tbody></table>${batchFooter(visible.length, list.length, 'accounts')}` : empty('没有匹配的账号', '试试其他国家、平台、标签、名称或 ID。');
   accountTagControls.syncDOM(visible);
   container.scrollTop = scrollTop;
   fillListPanel('account-table', 'accounts');
 }
 
-function renderAccountWorks(works = accountWorks()) {
+function renderAccountWorks() {
   const container = document.querySelector('#account-works');
   if (!container) return;
   const scrollTop = container.scrollTop;
-  const visible = works.slice(0, state.workRows);
-  container.innerHTML = works.length ? `${visible.map(item => `<div class="work-row">${thumbnail(item.coverUrl || findVideo(item.generationId)?.coverUrl)}<div><strong>${esc(item.title)}</strong><small>完成于 ${dateFormat(item.updated, item.zone)}</small></div><a href="#tasks/${encodeURIComponent(item.id)}" class="text-button">查看任务</a></div>`).join('')}${batchFooter(visible.length, works.length, 'works')}` : empty('尚无发布作品', '发布完成后会在此显示。', 'video');
+  const status = document.querySelector('#account-work-status');
+  if (state.workTab === 'local') {
+    const works = accountWorks();
+    const visible = works.slice(0, state.workRows);
+    status.textContent = `本工作台发布成功 ${works.length} 条`;
+    container.innerHTML = works.length ? `${visible.map(item => `<div class="work-row">${thumbnail(item.coverUrl || findVideo(item.generationId)?.coverUrl)}<div><strong>${esc(item.title)}</strong><small>完成于 ${dateFormat(item.updated, item.zone)}</small></div><a href="#tasks/${encodeURIComponent(item.id)}" class="text-button">查看任务</a></div>`).join('')}${batchFooter(visible.length, works.length, 'works')}` : empty('尚无发布作品', '发布完成后会在此显示。', 'video');
+  } else {
+    const history = state.historyWorks;
+    if (!history) return;
+    const { list, total, error, busy, hasMore, syncedAt, nextPage } = history;
+    const sync = document.querySelector('#sync-works');
+    sync.disabled = Boolean(busy || history.sync?.syncing);
+    sync.innerHTML = `${icon('refresh', 16)}<span>${history.sync?.syncing || history.refreshing ? '同步中…' : '同步作品'}</span>`;
+    status.textContent = state.mode === 'mock' ? '示例数据' : [
+      syncedAt ? `最近同步 ${accountDate(syncedAt)}` : history.sync?.syncing ? '' : '等待首次同步',
+      history.sync?.syncing ? '正在同步' : history.sync?.error ? `同步失败 · ${history.sync.error}` : ''
+    ].filter(Boolean).join(' · ');
+    const rows = list.map(item => `<button type="button" class="work-row history-work-row" data-action="work-data" data-id="${esc(item.id)}" aria-label="作品详情：${esc(item.title || '未命名作品')}">${thumbnail(item.thumbnailUrl)}<span class="work-row-content"><strong title="${esc(item.title)}">${esc(item.title || '未命名作品')}</strong><small>${accountDate(item.publishTime)}</small><span class="work-metrics">${['views', 'likes', 'comments', 'shares'].map(key => `<span title="${workMetrics[key]}">${icon(workMetricIcons[key],16)}<span class="sr-only">${workMetrics[key]}</span><b>${formatMetric(item.metrics[key], key)}</b></span>`).join('')}</span></span>${icon('chevron',17)}</button>`).join('');
+    const emptyHistory = state.mode === 'live' && !syncedAt
+      ? history.sync?.syncing ? empty('正在同步作品', '同步完成后将在这里显示。', 'video') : empty('等待同步作品', '可点击「同步作品」优先读取此账号。', 'video')
+      : empty('暂无历史作品', '该账号目前没有可查询的已发布作品。', 'video');
+    const footer = error ? `<div class="list-progress"><span role="alert">${esc(error)}</span><button type="button" class="text-button" data-action="retry-works">重试</button></div>` : busy && !history.quiet || nextPage === 1 ? '<p class="loading" role="status">正在读取作品…</p>' : hasMore ? `<div class="list-progress"><span role="status">已加载 ${list.length} / ${total} 条</span><button type="button" class="text-button" data-action="load-account-list" data-list="works">加载更多</button></div>` : list.length ? batchFooter(list.length, list.length, 'works') : emptyHistory;
+    container.innerHTML = rows + footer;
+  }
   container.scrollTop = scrollTop;
   fillListPanel('account-works', 'works');
+}
+
+async function loadHistoryWorks(refresh = false, quiet = false) {
+  const history = state.historyWorks;
+  if (!history || (!refresh && !quiet && !history.hasMore)) return;
+  if (history.busy) {
+    if (refresh && history.quiet) history.refreshAfterRead = true;
+    return;
+  }
+  history.busy = true;
+  history.quiet = quiet;
+  history.refreshing = refresh;
+  if (!quiet) history.error = '';
+  let pageNo = refresh || quiet ? 1 : history.nextPage;
+  const visible = () => state.page === 'accounts' && state.workTab === 'history' && state.historyWorks === history;
+  let redraw = !quiet;
+  if (visible() && redraw) renderAccountWorks();
+  try {
+    const route = `accounts/${encodeURIComponent(history.accountId)}/works`;
+    let result = refresh && history.mode === 'live' ? await request(`${route}/sync`, {}, history.mode) : await request(`${route}?pageNo=${pageNo}`, undefined, history.mode);
+    if (refresh && visible() && result.sync?.syncing) nextSocialRead = 0;
+    const timestamp = result.sync?.syncedAt ?? null;
+    if (quiet && history.nextPage > 1 && timestamp === history.syncedAt && !history.error) {
+      redraw = JSON.stringify(history.sync) !== JSON.stringify(result.sync);
+      history.sync = result.sync;
+      return;
+    }
+    if (result.sync && pageNo > 1 && timestamp !== history.syncedAt) {
+      pageNo = 1;
+      result = await request(`${route}?pageNo=1`, undefined, history.mode);
+    }
+    if (refresh && history.mode === 'live' && history.nextPage > 1 && timestamp === history.syncedAt) {
+      history.sync = result.sync;
+      return;
+    }
+    const works = new Map((pageNo === 1 ? [] : history.list).map(item => [item.id, item]));
+    for (const item of result.list) works.set(item.id, item);
+    Object.assign(history, { list: [...works.values()], total: result.total, hasMore: result.hasMore, nextPage: pageNo + 1, syncedAt: result.sync ? result.sync.syncedAt : pageNo === 1 ? Date.now() : history.syncedAt, sync: result.sync, error: '' });
+    redraw = true;
+    if (pageNo === 1 && visible()) document.querySelector('#account-works').scrollTop = 0;
+  } catch (error) {
+    if (!quiet) { history.error = error.message; history.retryRefresh = refresh; }
+  } finally {
+    history.busy = false;
+    history.refreshing = false;
+    if (visible()) {
+      if (redraw) renderAccountWorks();
+      if (history.refreshAfterRead) { history.refreshAfterRead = false; void loadHistoryWorks(true); }
+    }
+  }
+}
+
+function renderAccountIssue() {
+  const issue = document.querySelector('#account-issue');
+  issue.hidden = !state.issues.social;
+  issue.innerHTML = state.issues.social ? `${esc(state.issues.social)} <a href="#settings">连接设置</a>` : '';
+  const sync = state.socialSync;
+  const status = document.querySelector('#account-sync-status');
+  status.hidden = state.mode !== 'live' || !sync;
+  status.textContent = [sync?.syncing ? '正在同步账号' : '', sync?.syncedAt ? `账号最近同步 ${accountDate(sync.syncedAt)}` : sync?.syncing ? '' : '等待首次同步'].filter(Boolean).join(' · ');
+  const button = document.querySelector('[data-action="sync-accounts"]');
+  button.disabled = Boolean(state.accountSync || sync?.syncing);
+  button.querySelector('span').textContent = button.disabled ? '同步中…' : '同步账号';
+}
+
+async function syncAccounts(manual = true) {
+  if (state.accountSync) return;
+  const mode = state.mode, originalSettings = state.settings.social;
+  const readVersion = ++socialReadVersion;
+  const pending = {};
+  if (manual) { state.accountSync = pending; renderAccountIssue(); }
+  try {
+    const result = manual && mode === 'live' ? await request('accounts/sync', {}, mode) : await request('accounts', undefined, mode);
+    if (state.mode !== mode || state.settings.social !== originalSettings || readVersion !== socialReadVersion) return;
+    const changed = mode === 'mock' || state.socialSync?.syncedAt !== result.sync?.syncedAt;
+    if (changed) state.accounts = result.accounts;
+    state.socialSync = result.sync ?? null;
+    if (manual && result.sync?.syncing) nextSocialRead = 0;
+    state.issues.social = result.issue || result.sync?.error || '';
+    if (state.page === 'accounts') {
+      renderAccountIssue();
+      if (changed) {
+        document.querySelector('#account-filter-controls').innerHTML = accountTagControls.filtersHTML();
+        updateAccounts();
+      }
+      if (manual) notify(result.sync?.syncing ? '已开始同步账号。' : result.issue || '账号资料已更新。');
+    }
+  } catch (error) {
+    if (manual && state.accountSync === pending && state.page === 'accounts') notify(error.message);
+  } finally {
+    if (state.accountSync === pending) {
+      state.accountSync = null;
+      if (state.page === 'accounts') renderAccountIssue();
+    }
+  }
 }
 
 function loadAccountBatch(target) {
@@ -789,10 +1069,56 @@ function loadAccountBatch(target) {
   if (target === 'accounts' && state.accountRows < matchingAccounts().length) {
     state.accountRows += listBatchSize;
     renderAccountRows();
-  } else if (target === 'works' && state.workRows < accountWorks().length) {
-    state.workRows += listBatchSize;
-    renderAccountWorks();
+  } else if (target === 'works') {
+    if (state.workTab === 'history' && !state.historyWorks?.error) void loadHistoryWorks();
+    if (state.workTab === 'local' && state.workRows < accountWorks().length) {
+      state.workRows += listBatchSize;
+      renderAccountWorks();
+    }
   }
+}
+
+function openAccountData(kind, title, content, openVideo = '') {
+  accountDataDialog.dataset.kind = kind;
+  accountDataDialog.innerHTML = `<div class="account-dialog-header"><h2 id="account-data-title">${esc(title)}</h2>${openVideo}<form method="dialog"><button class="icon-button" aria-label="关闭详情" autofocus><span class="dialog-close-icon">${icon('close',24)}</span><span class="dialog-back-icon">${icon('back',24)}</span></button></form></div>${content}`;
+  accountDataDialog.showModal();
+}
+
+function showAccountProfile(account) {
+  if (!account) return;
+  const genders = new Map([['female', '女性'], ['male', '男性'], ['unknown', '未知']]);
+  const countries = [...account.followerDetail?.audienceCountry ?? []].sort((a, b) => b.percentage - a.percentage);
+  const gender = [...account.followerDetail?.audienceGender ?? []].sort((a, b) => b.percentage - a.percentage);
+  const fields = [
+    ['平台', `${platformIcon(account.platform)} ${esc(account.platform)}`], ['国家或地区', esc(accountCountry(account).label)],
+    ['账号 ID', `${esc(account.id)} <button type="button" class="icon-button copy-account" data-copy-account="${esc(account.id)}" aria-label="复制账号 ID" title="复制账号 ID">${icon('copy',17)}</button>`],
+    ['别名', esc(account.alias)], ['创建时间', accountDate(account.createTime)], ['服务到期', esc(account.expiry)]
+  ];
+  openAccountData('profile', '账号资料', `<div class="profile-hero">${accountAvatar(account)}<div class="profile-identity"><div class="account-summary-name"><h3>${esc(account.name)}</h3>${badge(account.authorization, account.authorization === '已授权' ? 'green' : 'orange')}</div>${account.alias ? `<p>${esc(account.alias)}</p>` : ''}</div><dl class="profile-followers"><dt>粉丝数</dt><dd>${formatMetric(account.followersCount)}</dd></dl></div>
+    <dl class="profile-fields">${fields.map(([name, value]) => `<div><dt>${name}</dt><dd>${value || '—'}</dd></div>`).join('')}</dl><h3 class="audience-heading">粉丝画像</h3>
+    <div class="audience-grid">
+      <section class="audience-panel"><h4>${icon('globe',21)}国家或地区</h4>${countries.length ? `<ul>${countries.map(item => {
+        const { value, label } = accountCountry(item);
+        const flag = /^[A-Z]{2}$/.test(value) ? String.fromCodePoint(...Array.from(value, character => character.charCodeAt(0) + 127397)) : '';
+        return `<li>${flag ? `<span class="country-flag" aria-hidden="true">${flag}</span>` : ''}<span>${esc(label.replace(/（[A-Z]{2}）$/, ''))}</span><strong>${metricPercent.format(item.percentage)}</strong></li>`;
+      }).join('')}</ul>` : '<p class="field-note">暂无国家或地区分布</p>'}</section>
+      <section class="audience-panel"><h4>${icon('accounts',21)}性别分布</h4>${gender.length ? `<ul class="gender-list">${gender.map(item => `<li data-gender="${esc(item.gender.toLowerCase())}"><span class="gender-icon">${icon('accounts',22)}</span><span>${esc(genders.get(item.gender.toLowerCase()) ?? item.gender)}<strong>${metricPercent.format(item.percentage)}</strong></span></li>`).join('')}</ul>` : '<p class="field-note">暂无性别分布</p>'}</section>
+    </div>`);
+}
+
+function showWorkData(work) {
+  if (!work) return;
+  const account = findAccount(work.accountId || state.accountId);
+  const preview = work.videoUrl ? `<video controls playsinline preload="metadata" src="${esc(work.videoUrl)}"${work.thumbnailUrl ? ` poster="${esc(work.thumbnailUrl)}"` : ''} aria-label="视频预览"></video><p class="form-error" data-media-error hidden>浏览器未能加载视频，请检查网络或打开源链接。</p>` : `${thumbnail(work.thumbnailUrl)}<p class="field-note">暂无可播放的视频地址。</p>`;
+  const openVideo = work.videoUrl ? `<a class="work-open-video" href="${esc(work.videoUrl)}" rel="noreferrer" target="_blank">打开视频 ${icon('diagonal',16)}</a>` : '';
+  const metrics = (keys, group, symbols = false) => `<dl class="work-stat-group ${group}">${keys.map(key => `<div><dt>${symbols ? icon(workMetricIcons[key], 17) : ''}${key === 'views' ? '播放量' : workMetrics[key]}</dt><dd>${formatMetric(work.metrics[key], key)}</dd></div>`).join('')}</dl>`;
+  openAccountData('work', '作品详情', `<div class="work-detail-layout"><div class="work-preview">${preview}</div><div class="work-detail-content">
+    <h4 class="work-detail-title">${esc(work.title || '未命名作品')}</h4><div class="work-detail-meta">${account ? `<span>${platformIcon(account.platform)} ${esc(account.name)}</span>` : ''}<span>${accountDate(work.publishTime)}${work.ai === true ? ' · AI 生成' : ''}</span>${openVideo}</div>
+    ${work.description ? `<p class="work-description">${esc(work.description)}</p>` : ''}
+    ${metrics(['views', 'fullVideoWatchedRate', 'averageTimeWatched'], 'work-stat-primary')}
+    <section><h4>互动数据</h4>${metrics(['likes','comments','shares','favorites'], 'work-stat-engagement', true)}</section>
+    <section><h4>流量与转化</h4>${metrics(['reach','profileViews','newFollowers','websiteClicks','appDownloadClicks','totalTimeWatched'], 'work-stat-traffic')}</section>
+    <p class="field-note">${state.mode === 'mock' ? '示例数据' : 'Smart BIAI 最近一次可用统计'} · — 表示暂无数据</p></div></div>`, openVideo);
 }
 
 function empty(title, detail, symbol = 'search') {
@@ -1254,6 +1580,7 @@ async function submitForm(form, clearSecret = false) {
     } else {
       const name = form.dataset.name;
       state.settings[name] = await request(`settings/${name}`, { ...values, clearSecret });
+      if (name === 'social') { state.accountSync = null; state.historyWorks = null; state.socialSync = null; }
       if (state.mode === 'live' && !['preferences', 'storage'].includes(name)) {
         const updated = await request('bootstrap');
         Object.assign(state, updated);
@@ -1304,9 +1631,9 @@ main.addEventListener('submit', event => {
 main.addEventListener('keydown', event => {
   const input = event.target;
   if (input.form?.id !== 'composer' || input.name !== 'message' || event.isComposing || event.keyCode === 229) return;
-  if (event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !input.value && input.placeholder) {
+  if (event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && !input.value) {
     event.preventDefault();
-    input.value = input.placeholder;
+    input.value = prompts[0][2];
     input.setSelectionRange(input.value.length, input.value.length);
   }
   if (event.key === 'Enter' && !event.shiftKey) {
@@ -1319,12 +1646,31 @@ function handleMediaError(event) {
   if (event.target instanceof HTMLVideoElement) {
     const hint = event.target.parentElement.querySelector('[data-media-error]');
     if (hint) hint.hidden = false;
-  } else if (event.target instanceof HTMLImageElement && event.target.closest('.thumbnail, .attachment-thumb')) {
+  } else if (event.target instanceof HTMLImageElement && event.target.closest('.thumbnail, .attachment-thumb, .account-avatar')) {
     event.target.hidden = true;
   }
 }
 main.addEventListener('error', handleMediaError, true);
 videoDialog.addEventListener('error', handleMediaError, true);
+accountDataDialog?.addEventListener('error', handleMediaError, true);
+accountDataDialog?.addEventListener('close', () => { accountDataDialog.innerHTML = ''; });
+accountDataDialog?.addEventListener('click', async event => {
+  const button = event.target.closest('[data-copy-account]');
+  if (button) {
+    try {
+      await navigator.clipboard.writeText(button.dataset.copyAccount);
+      button.innerHTML = icon('check',17);
+      button.setAttribute('aria-label', '账号 ID 已复制');
+      button.title = '已复制';
+    } catch {
+      button.title = '复制失败，请选中账号 ID 手动复制';
+      button.setAttribute('aria-label', button.title);
+    }
+  } else if (event.target === accountDataDialog) {
+    const { top, bottom, left, right } = accountDataDialog.getBoundingClientRect();
+    if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) accountDataDialog.close();
+  }
+});
 
 function renderVideoDialog(video) {
   const activeUrl = videoDialog.querySelector('video')?.getAttribute('src');
@@ -1402,6 +1748,22 @@ main.addEventListener('click', async event => {
     case 'agent-adjust': void sendMessage('调整这条创作的参数',{command:{tool:'prepare_generation',arguments:{kind:control.dataset.kind,source:{kind:control.dataset.kind,id},changes:{}}}}); break;
     case 'agent-show': void sendMessage('查看这条记录',{command:{tool:'get_task',arguments:{target:{kind:control.dataset.kind,id},refresh:true,show:true}}}); break;
     case 'load-account-list': loadAccountBatch(control.dataset.list); break;
+    case 'sync-accounts': void syncAccounts(); break;
+    case 'sync-works': void loadHistoryWorks(true); break;
+    case 'retry-works': void loadHistoryWorks(state.historyWorks?.retryRefresh); break;
+    case 'account-work-tab':
+      if (state.workTab !== control.dataset.tab) {
+        state.workTab = control.dataset.tab;
+        document.querySelector('#account-works').scrollTop = 0;
+        updateAccounts();
+        document.querySelector(`[data-action="account-work-tab"][aria-pressed="true"]`)?.focus();
+      }
+      break;
+    case 'account-profile': showAccountProfile(findAccount(state.accountId)); break;
+    case 'account-more':
+      if (findAccount(state.accountId)) openMobileSheet('账号操作', `<button type="button" data-account-shortcut="profile">${icon('accounts')}账号资料</button><button type="button" data-account-shortcut="tags">${icon('tag')}编辑标签</button>`);
+      break;
+    case 'work-data': showWorkData(state.historyWorks?.list.find(item => item.id === id)); break;
     case 'load-task-list': loadTaskBatch(); break;
     case 'prompt': {
       if(state.mode==='mock'&&['projects','campaigns'].includes(control.dataset.promptKind)) {
@@ -1505,7 +1867,16 @@ main.addEventListener('click', async event => {
       changeDraft(form, form.elements.title);
       break;
     }
-    case 'account': state.accountId = id; updateAccounts(); break;
+    case 'account': selectAccount(id); break;
+    case 'back-accounts': returnToAccounts(); break;
+    case 'account-batch':
+      state.accountBatch = !state.accountBatch;
+      if (!state.accountBatch) accountTagControls.clearSelection();
+      control.closest('.account-panel').classList.toggle('batch-selecting', state.accountBatch);
+      control.setAttribute('aria-pressed', String(state.accountBatch));
+      control.textContent = state.accountBatch ? '完成' : '批量选择';
+      renderAccountRows();
+      break;
     case 'task-tab': state.taskTab = control.dataset.tab; state.taskId = ''; renderTasks(); break;
     case 'task': state.taskId = id; updateTasks(); break;
     case 'close-task': state.taskId = ''; updateTasks(); break;
@@ -1552,7 +1923,7 @@ async function sync({ poll = false } = {}) {
     if (preview) renderVideoDialog(preview);
   }
   if (state.page === 'tasks' && (tasksChanged || videoChanges.length || imageChanges.length)) updateTasks();
-  if (state.page === 'accounts' && tasksChanged && document.querySelector('#account-table')) updateAccounts();
+  if (state.page === 'accounts' && state.workTab === 'local' && tasksChanged) renderAccountWorks();
   if (state.page === 'agent' && videoChanges.length) {
     if (!state.chat.length) { renderChat(); return; }
     for (const video of videoChanges) {
@@ -1574,6 +1945,7 @@ async function loadMode() {
   contentControls.close();
   if (imageDialog.open) imageDialog.close();
   if (videoDialog.open) videoDialog.close();
+  if (accountDataDialog?.open) accountDataDialog.close();
   modeSelect.disabled = true;
   modeSelect.value = state.mode;
   modeSelect.dataset.live = String(state.mode === 'live');
@@ -1611,6 +1983,7 @@ modeSelect.addEventListener('change', async () => {
     return;
   }
   state.mode = nextMode;
+  Object.assign(state, { historyWorks: null, workTab: 'history', accountSync: null, socialSync: null, accountBatch: false });
   sessionStorage.setItem(`${conversationKey}-mode`, state.mode);
   Object.assign(state, { chat: [], drafts: new Map(), history: [], conversation: null, generations: [], images: [], models: [], imageModels: [], publications: [], accounts: [], attachments: [], accountId: '', accountFilter: '', accountSearch: '', accountCountry: '', accountRows: 20, workRows: 20, worksAccountId: '', taskId: '', taskTab: 'all', taskSearch: '', taskAccount: '', taskRows: 20 });
   await loadMode();
@@ -1639,6 +2012,12 @@ let lastContentRefresh=0;
 const poll = async () => {
   if (state.loaded && state.page === 'automation') void automationControls.refresh();
   if(state.loaded&&state.page==='campaigns'&&Date.now()-lastContentRefresh>=10000){lastContentRefresh=Date.now();void contentControls.refresh();}
+  if (state.loaded && state.mode === 'live' && Date.now() >= nextSocialRead) {
+    const browsingHistory = state.page === 'accounts' && state.workTab === 'history' && state.historyWorks;
+    nextSocialRead = Date.now() + (state.socialSync?.syncing || browsingHistory && !browsingHistory.syncedAt && !browsingHistory.sync?.error || browsingHistory?.sync?.syncing ? 5000 : 15000);
+    void syncAccounts(false);
+    if (browsingHistory) void loadHistoryWorks(false, true);
+  }
   if (state.loaded) try { await sync({ poll: true }); } catch { /* The next poll will reconnect to the local server. */ }
   setTimeout(poll, 1000);
 };

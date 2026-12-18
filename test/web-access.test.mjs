@@ -109,7 +109,9 @@ test('subpath login serves assets, authorizes cookies and logs out without a bro
   assert.match(tutorialHtml, /src="\.\/tutorial\.js"/);
   for (const asset of ['tutorial.css', 'tutorial.js']) assert.equal((await fetch(`${url}/${asset}`)).status, 200);
   assert.equal((await fetch(`${url}/tutorial.html`, { method: 'HEAD' })).status, 200);
-  for (const asset of ['app.js', 'api/bootstrap']) assert.equal((await fetch(`${url}/${asset}`)).status, 401);
+  assert.equal((await fetch(`${url}/brand/biai-logo-128.png`, { method: 'HEAD' })).headers.get('content-type'), 'image/png');
+  assert.equal((await fetch(`${url}/brand/favicon.ico`)).headers.get('content-type'), 'image/x-icon');
+  for (const asset of ['app.js', 'api/bootstrap', 'api/accounts', 'api/accounts/101/works']) assert.equal((await fetch(`${url}/${asset}`)).status, 401);
   const authenticate = (body, headers = {}) => fetch(`${url}/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin, ...headers }, body: JSON.stringify(body) });
   assert.equal((await authenticate({ username, password }, { Origin: 'https://evil.example' })).status, 403);
   assert.equal((await authenticate({ username, password: 'wrong' })).status, 401);
@@ -121,9 +123,16 @@ test('subpath login serves assets, authorizes cookies and logs out without a bro
   const workbench = await fetch(`${url}/`, { headers: auth });
   assert.equal(workbench.status, 200);
   assert.match(await workbench.text(), /href="\.\/tutorial\.html"/);
+  assert.equal((await fetch(`${url}/workbench.css`, { headers: auth })).status, 200);
   const bootstrap = await fetch(`${url}/api/bootstrap`, { headers: auth });
   assert.equal(bootstrap.status, 200);
   const boot = await bootstrap.json();
+  const accountRefresh = await fetch(`${url}/api/accounts`, { headers: auth }).then(response => response.json());
+  assert.equal(accountRefresh.accounts.find(account => account.id === '101').followersCount, 12500);
+  const workPage = await fetch(`${url}/api/accounts/101/works?pageNo=1`, { headers: auth }).then(response => response.json());
+  assert.equal(workPage.total, 2);
+  assert.equal(workPage.list[0].metrics.fullVideoWatchedRate, 0.42);
+  assert.equal((await fetch(`${url}/api/accounts/101/works?pageNo=0`, { headers: auth })).status, 400);
   assert.deepEqual(boot.access, { required: true, username });
   const api = async (path, body, status = 200) => {
     const response = await fetch(`${url}/api/${path}`, {
@@ -235,7 +244,7 @@ test('subpath login serves assets, authorizes cookies and logs out without a bro
   assert.equal((await confirmOperation(projectReady)).record.id,project.id);
   const campaignPartial=await operation('根据这个项目做推广。','prepare_campaign',{action:'create',changes:{projectId:project.id,name:'两期内容运营',goal:'展示产品设计'}});
   assert.equal(campaignPartial.ready,false);assert.equal((await api('campaigns')).length,0);
-  const campaignReady=await operation('面向两个已授权账号，每天一期，先人工审核，由 AI 制定主题。','prepare_campaign',{action:'create',generateSchedule:true,changes:{direction:'围绕产品资料创作，避免夸大宣传。',accountIds:boot.accounts.filter(item=>item.authStatus===20).map(item=>item.id),count:2,frequency:'daily',zone:'UTC',startsAt:utc(40),publishAt:utc(50).slice(11),policy:'review',maxCredits:100,totalCredits:350,video:{model:model.id}}});
+  const campaignReady=await operation('面向两个已授权账号，每天一期，先人工审核，由 AI 制定主题。','prepare_campaign',{action:'create',generateSchedule:true,changes:{direction:'围绕产品资料创作，避免夸大宣传。',accountIds:boot.accounts.filter(item=>item.authStatus===20).slice(0,2).map(item=>item.id),count:2,frequency:'daily',zone:'UTC',startsAt:utc(40),publishAt:utc(50).slice(11),policy:'review',maxCredits:100,totalCredits:350,video:{model:model.id}}});
   assert.equal(campaignReady.id,campaignPartial.id);assert.equal(campaignReady.ready,true,campaignReady.issues.join(' '));assert.equal(campaignReady.proposal.entries.length,2);assert.equal(campaignReady.slots,4);
   const campaign=(await confirmOperation(campaignReady)).record;assert.equal(campaign.enabled,false);assert.equal(campaign.totalSlots,4);assert.equal(campaign.executed,0);
   const action=await operation('请启用该计划','prepare_campaign_action',{campaignId:campaign.id,action:'enable'});

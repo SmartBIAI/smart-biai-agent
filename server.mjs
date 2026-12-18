@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { parseEnv } from 'node:util';
-import { accounts, generationResult, interpret, models, imageModels } from './mock.mjs';
+import { accounts, generationResult, interpret, models, imageModels, mockAccountWorks } from './mock.mjs';
 import { socialClient, understand, videoClient, imageClient, planAgent, suggestContentPlan, composeContent } from './integrations.mjs';
 import { runConversationAgent, agentProtocol } from './agent.mjs';
 import { mockAgentPlanner } from './agent-mock.mjs';
@@ -17,6 +17,7 @@ import { createLiveJobs, migrateLive } from './live-jobs.mjs';
 import { webAccess } from './web-access.mjs';
 import { createWebSessions } from './web-sessions.mjs';
 import { accountTagScope, createAccountTags } from './account-tags.mjs';
+import { createSocialData } from './social-data.mjs';
 import { createAutomation, wallTime } from './automation.mjs';
 import { automationDraftChanges, collectAutomationDraft } from './automation-draft.mjs';
 import { createContentOperations } from './content-operations.mjs';
@@ -74,6 +75,31 @@ const generationDelay = 1800;
 const publishDelay = 3800;
 const lateWindow = 15 * 60 * 1000;
 const accountTags = createAccountTags(database);
+const socialSyncMinutes = Number(process.env.BIAI_SOCIAL_SYNC_MINUTES || 360);
+if (!Number.isInteger(socialSyncMinutes) || socialSyncMinutes < 1 || socialSyncMinutes > 10080) {
+  throw new Error('BIAI_SOCIAL_SYNC_MINUTES must be an integer from 1 to 10080');
+}
+const socialData = createSocialData(database, { connection: socialConnection, client: socialClient, interval: socialSyncMinutes * 60_000 });
+
+function socialConnection() {
+  const config = configuration('social');
+  return config.ready ? { ...config, workspace: accountTagScope('live', config.appId) } : null;
+}
+
+function socialAccounts(mode, refresh = false) {
+  if (mode === 'mock') return { accounts: accountTags.enrich(tagScope(mode), accounts) };
+  const config = socialConnection();
+  if (!config) return { accounts: [], issue: '请在连接设置填写社媒 App ID 和 Access Token。' };
+  const catalog = socialData.accounts(config, refresh);
+  return { ...catalog, accounts: accountTags.enrich(config.workspace, catalog.accounts) };
+}
+
+function socialWorks(mode, id, pageNo, refresh = false) {
+  if (mode === 'mock') return mockAccountWorks(id, pageNo);
+  const config = socialConnection();
+  if (!config) fail(422, '请在连接设置填写社媒 App ID 和 Access Token。');
+  return socialData.works(config, id, pageNo, refresh);
+}
 
 function tagScope(mode) { return accountTagScope(mode, mode === 'live' ? configuration('social').appId : ''); }
 function tagWriteScope(mode, body) {
@@ -517,13 +543,13 @@ async function bootstrap(mode) {
   const settings = Object.fromEntries(Object.keys(groups).map(name => [name, settingView(name)]));
   settings.storage = storageView();
   if (mode === 'mock') return { mode, version: appVersion, agent: {enabled:true,semantic:false}, accounts: accountTags.enrich(tagScope(mode), accounts), accountTags: accountTags.snapshot(tagScope(mode)), models, imageModels, settings, issues: {} };
-  const [social, video, image] = await Promise.allSettled([queryAccounts(mode), liveModels(), liveImageModels()]);
+  const [social, video, image] = await Promise.allSettled([Promise.resolve().then(() => socialAccounts(mode)), liveModels(), liveImageModels()]);
   const found = social.status === 'fulfilled' ? social.value.accounts : [];
   const catalog = video.status === 'fulfilled' ? video.value : [];
   return {
-    mode, version: appVersion, agent: {enabled:true,semantic:true}, accounts: found, accountTags: settings.social.appId ? accountTags.snapshot(tagScope(mode)) : { scope: '', tags: [], assignments: {}, revisions: {} }, models: catalog, imageModels: image.status === 'fulfilled' ? image.value : [], settings,
+    mode, version: appVersion, agent: {enabled:true,semantic:true}, accounts: found, socialSync: social.value?.sync, accountTags: settings.social.appId ? accountTags.snapshot(tagScope(mode)) : { scope: '', tags: [], assignments: {}, revisions: {} }, models: catalog, imageModels: image.status === 'fulfilled' ? image.value : [], settings,
     issues: {
-      social: social.status === 'rejected' ? social.reason.message : social.value.limited ? '当前已加载前 500 个账号，可在 Agent 按账号 ID 或平台查询。' : '',
+      social: social.status === 'rejected' ? social.reason.message : social.value.issue || social.value.sync?.error || '',
       video: video.status === 'rejected' ? video.reason.message : catalog.length ? '' : '已连接生成服务，请在 Smart BIAI 开通视频模型。',
       image: image.status === 'rejected' ? image.reason.message : image.value.length ? '' : '当前应用尚无可用的生图模型，请在 Smart BIAI 开通图片模型。',
       ai: settings.ai.ready ? '' : '请在连接设置填写 DeepSeek 或豆包的模型 ID 和 API Key。'
@@ -978,7 +1004,7 @@ function saveConversation(mode, id, body) {
   return { id, title, revision: revision + 1, updated: now };
 }
 
-async function api(request, path) {
+async function api(request, path, searchParams) {
   const { method } = request;
   const mode = request.headers['x-biai-mode'] ?? 'mock';
   if (!['mock', 'live'].includes(mode)) fail(400, '运行模式无效。');
@@ -1000,6 +1026,15 @@ async function api(request, path) {
     if (path === '/api/conversations') return database.prepare('SELECT id, title, revision, updated FROM conversation WHERE mode = ? ORDER BY updated DESC').all(mode);
     if (conversation) return conversationView(database.prepare('SELECT * FROM conversation WHERE mode = ? AND id = ?').get(mode, validId(conversation[1])));
     if (path === '/api/bootstrap') return bootstrap(mode);
+    if (path === '/api/accounts') return socialAccounts(mode);
+    const works = path.match(/^\/api\/accounts\/([1-9]\d{0,18})\/works$/);
+    if (works) {
+      const page = searchParams.get('pageNo') ?? '1';
+      if (!/^[1-9]\d{0,7}$/.test(page)) fail(400, '作品页码无效。');
+      const accountId = works[1];
+      const pageNo = Number(page);
+      return socialWorks(mode, accountId, pageNo);
+    }
     if (path === '/api/account-tags') return accountTags.snapshot(tagScope(mode));
     if (path === '/api/images') return imageJobs.list(mode);
     if (/^\/api\/images\/[a-f\d-]+$/i.test(path)) return imageJobs.get(path.split('/').at(-1), mode);
@@ -1009,6 +1044,9 @@ async function api(request, path) {
   }
   if (method === 'POST') {
     const body = await readBody(request, conversation ? 2_000_000 : undefined);
+    if (path === '/api/accounts/sync') return socialAccounts(mode, true);
+    const refreshWorks = path.match(/^\/api\/accounts\/([1-9]\d{0,18})\/works\/sync$/);
+    if (refreshWorks) return socialWorks(mode, refreshWorks[1], 1, true);
     if (path === '/api/recordings') return recordingJobs.create(mode, body);
     const redo = path.match(/^\/api\/recordings\/([a-f\d-]+)\/(introduction|tutorial|review)\/redo$/i);
     if (redo) return recordingJobs.redo(mode, redo[1], redo[2], body.revision);
@@ -1066,6 +1104,7 @@ const assets = new Map([
   ['/', ['index.html', 'text/html']],
   ['/app.js', ['app.js', 'text/javascript']],
   ['/styles.css', ['styles.css', 'text/css']],
+  ['/workbench.css', ['workbench.css', 'text/css']],
   ['/generation-models.js', ['../generation-models.js', 'text/javascript']],
   ['/account-properties.js', ['account-properties.js', 'text/javascript']],
   ['/account-tag-controls.js', ['account-tag-controls.js', 'text/javascript']],
@@ -1105,6 +1144,12 @@ const server = createServer(async (request, response) => {
       return;
     }
     if (path === null) fail(404, '找不到这个页面。');
+    if (['GET', 'HEAD'].includes(request.method) && /^\/brand\/(?:biai-logo-(?:64|128|256|512)\.png|favicon\.ico)$/.test(path)) {
+      response.setHeader('Content-Type', path.endsWith('.ico') ? 'image/x-icon' : 'image/png');
+      response.setHeader('Cache-Control', 'public, max-age=86400');
+      response.end(request.method === 'HEAD' ? undefined : readFileSync(new URL(`./web${path}`, import.meta.url)));
+      return;
+    }
     const shared = path.match(/^\/media\/([a-f\d-]+)(\.[a-z0-9]+)$/);
     if (shared && ['GET', 'HEAD'].includes(request.method)) {
       await sendSharedMedia(request, response, url, shared);
@@ -1184,7 +1229,7 @@ const server = createServer(async (request, response) => {
       return;
     }
     advanceJobs();
-    const result = await api(request, path);
+    const result = await api(request, path, url.searchParams);
     if (path === '/api/bootstrap') result.access = { required: access.requireAuth, username: access.requireAuth ? access.username : '' };
     response.end(JSON.stringify(result));
   } catch (error) {
@@ -1197,6 +1242,10 @@ const server = createServer(async (request, response) => {
 });
 
 server.listen(port, host, () => console.log(`BIAI Agent · http://${host}:${port}${access.basePath}/`));
+setInterval(() => {
+  try { socialData.tick(); }
+  catch (error) { console.error('Social data sync check failed:', error.code || error.name); }
+}, 5000).unref();
 setInterval(() => {
   try { advanceJobs(); }
   catch (error) { console.error('Worker update failed:', error.code || error.name); }

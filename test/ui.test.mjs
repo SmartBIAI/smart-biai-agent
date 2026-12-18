@@ -11,15 +11,16 @@ import { createAutomationControls } from '../web/automation.js';
 import { createContentControls } from '../web/content-operations.js';
 import { accountTagScope, createAccountTags } from '../account-tags.mjs';
 import { DatabaseSync } from 'node:sqlite';
-import { accounts as defaultAccounts } from '../mock.mjs';
+import { accounts as defaultAccounts, mockAccountWorks } from '../mock.mjs';
 
 async function until(check, label) {
   for (let index = 0; index < 150; index++) { const result = check(); if (result) return result; await wait(20); }
   throw new Error(`Timed out: ${label}`);
 }
 
-async function app({ agentReply, initialAccounts, initialPublications, initialGenerations, initialImages, initialConversations, agentPlanner, agentEnabled, initialTags } = {}) {
+async function app({ agentReply, initialAccounts, initialPublications, initialGenerations, initialImages, initialConversations, agentPlanner, agentEnabled, initialTags, historyWorks = mockAccountWorks, mobile = false } = {}) {
   const { window } = new JSDOM('', { url: 'https://example.com/agent/', runScripts: 'outside-only', pretendToBeVisual: true });
+  window.matchMedia = () => ({ matches: mobile, addEventListener() {} });
   window.HTMLDialogElement.prototype.showModal ||= function () { this.open = true; };
   window.HTMLDialogElement.prototype.close ||= function () { this.open = false; this.dispatchEvent(new window.Event('close')); };
   window.HTMLElement.prototype.scrollTo ||= function () {};
@@ -41,7 +42,10 @@ async function app({ agentReply, initialAccounts, initialPublications, initialGe
     const body = typeof options.body === 'string' ? JSON.parse(options.body) : options.body;
     requests.push({ path, body });
     try {
-      let data = path === 'account-tags' ? body ? tagStore.save(scope, body) : tagStore.snapshot(scope) :
+      const workPage = path.match(/^accounts\/(\d+)\/works\?pageNo=(\d+)$/);
+      let data = workPage ? await historyWorks(workPage[1], Number(workPage[2])) :
+        path === 'accounts' ? { accounts: initialAccounts || defaultAccounts, limited: false } :
+        path === 'account-tags' ? body ? tagStore.save(scope, body) : tagStore.snapshot(scope) :
         path === 'account-tags/assign' ? tagStore.assign(scope, body) : path === 'account-tags/delete' ? tagStore.remove(scope, body) :
         path === 'files' ? { id: 'ff5a283c-aec3-4c8e-828f-4146cde85334', name: body.name, size: body.size } : path === 'agent' && agentReply ? agentReply : await request(path, body);
       if (path === 'bootstrap' && initialAccounts) data = { ...data, accounts: initialAccounts };
@@ -110,7 +114,7 @@ test('Agent image form supports model switching, explicit confirmation, preview 
     await until(() => document.querySelector('#conversation-history').options.length > 1, 'saved conversation');
     const savedId = document.querySelector('#conversation-history').value;
     document.querySelector('[data-action="new-chat"]').click();
-    await until(() => document.querySelector('.welcome'), 'new conversation');
+    await until(() => document.querySelector('.agent-intro:not([hidden])'), 'new conversation');
     ui.change(document.querySelector('#conversation-history'), savedId);
     await until(() => document.querySelectorAll('[data-image-result] img').length === 2, 'restored image conversation');
   } finally { await ui.close(); }
@@ -195,7 +199,7 @@ test('unclear requests keep references across history and resolve once after a u
     await until(() => ui.document.querySelector('#conversation-history').options.length > 1, 'saved clarification');
     const saved = ui.document.querySelector('#conversation-history').value;
     ui.document.querySelector('[data-action="new-chat"]').click();
-    await until(() => ui.document.querySelector('.welcome'), 'new conversation');
+    await until(() => ui.document.querySelector('.agent-intro:not([hidden])'), 'new conversation');
     ui.change(ui.document.querySelector('#conversation-history'), saved);
     await until(() => ui.document.querySelector('[data-action="choose-media"]'), 'restored clarification');
     const button = ui.document.querySelector('[data-action="choose-media"][data-media-type="image"]');
@@ -244,6 +248,7 @@ async function accountPage() {
 test('account and work lists independently add 20 rows on scroll and reset works when changing accounts', async () => {
   const ui = await accountPage(); const {document} = ui;
   try {
+    document.querySelector('[data-tab="local"]').click();
     const left = document.querySelector('#account-table');
     assert.equal(left.querySelectorAll('tbody tr').length,20);
     assert.equal(document.querySelectorAll('#account-works .work-row').length,20);
@@ -262,6 +267,74 @@ test('account and work lists independently add 20 rows on scroll and reset works
     document.querySelector('[data-action="account"][data-id="1001"]').click();
     assert.equal(document.querySelectorAll('#account-works .work-row').length,20);
     assert.equal(document.querySelector('#account-works').scrollTop,0); assert.equal(left.scrollTop,1700);
+  } finally { await ui.close(); }
+});
+
+test('mobile account details navigate back to the same filtered list', async () => {
+  const ui = await app({ mobile: true });
+  const { document, window } = ui;
+  try {
+    document.querySelector('#mobile-navigation a[href="#accounts"]').click();
+    const search = await until(() => document.querySelector('#account-search'), 'mobile account list');
+    search.value = 'Brand Main';
+    search.dispatchEvent(new window.Event('input', { bubbles: true }));
+    assert.equal(document.querySelectorAll('#account-table tbody tr').length, 1);
+    document.querySelector('[data-action="account"][data-id="101"]').click();
+    assert.equal(window.location.hash, '#accounts/101');
+    assert.ok(document.querySelector('.shell.account-route-open'));
+    await until(() => document.querySelector('[data-action="work-data"]'), 'mobile work list');
+    document.querySelector('[data-action="work-data"]').click();
+    const details = document.querySelector('#account-data-dialog');
+    assert.equal(details.dataset.kind, 'work');
+    assert.ok(details.querySelector('video'));
+    details.close();
+    document.querySelector('[data-action="back-accounts"]').click();
+    await until(() => !document.querySelector('.shell.account-route-open'), 'returned to account list');
+    assert.equal(window.location.hash, '#accounts');
+    assert.equal(document.querySelector('#account-search').value, 'Brand Main');
+  } finally { await ui.close(); }
+});
+
+test('history shows account and work metrics and ignores a late page after switching accounts', async () => {
+  let finishPage;
+  const pending = new Promise(resolve => { finishPage = resolve; });
+  const historyWorks = (id, page) => {
+    if (id === '102') return mockAccountWorks(id, page);
+    if (page === 2) return pending;
+    const pageData = mockAccountWorks(id, 1);
+    const rows = Array.from({ length: 20 }, (_, index) => ({ ...pageData.list[index % 2], id: `history-${index}` }));
+    return { list: rows, total: 21, hasMore: true };
+  };
+  const ui = await app({ historyWorks });
+  const { document } = ui;
+  try {
+    ui.window.location.hash = '#accounts';
+    await until(() => document.querySelector('#account-works .work-row'), 'loaded account history');
+    assert.equal(document.querySelectorAll('#account-works .work-row').length, 20);
+    document.querySelector('[data-action="account-profile"]').click();
+    const detail = document.querySelector('#account-data-dialog');
+    assert.match(detail.textContent, /12,500/);
+    assert.match(detail.textContent, /72%/);
+    detail.close();
+    document.querySelector('[data-id="history-0"]').click();
+    assert.match(detail.textContent, /完播率42%/);
+    assert.match(detail.textContent, /应用下载—/);
+    assert.ok(detail.querySelector('video'));
+    detail.close();
+    document.querySelector('[data-id="history-1"]').click();
+    assert.match(detail.textContent, /评论0/);
+    detail.close();
+    scrollBottom(ui, document.querySelector('#account-works'));
+    assert.ok(ui.requests.some(item => item.path === 'accounts/101/works?pageNo=2'));
+    document.querySelector('[data-action="account"][data-id="102"]').click();
+    await until(() => document.querySelector('#account-works')?.textContent.includes('桌面收纳入门'), 'second account history');
+    finishPage({ list: [{ ...mockAccountWorks('101', 1).list[0], id: 'late', title: '迟到的数据' }], total: 21, hasMore: false });
+    await wait(20);
+    assert.doesNotMatch(document.querySelector('#account-works').textContent, /迟到的数据/);
+    document.querySelector('[data-action="sync-accounts"]').click();
+    await until(() => !document.querySelector('[data-action="sync-accounts"]').disabled, 'account sync finished');
+    assert.ok(ui.requests.some(item => item.path === 'accounts'));
+    assert.equal(document.querySelector('.account-summary h2').textContent, '品牌视频频道');
   } finally { await ui.close(); }
 });
 
@@ -287,7 +360,7 @@ test('country, platform and search filters combine across the whole loaded accou
     search.value=''; search.dispatchEvent(new ui.window.Event('input',{bubbles:true}));
     document.querySelector('[data-tag-action="clear-filters"]').click(); document.querySelector('[data-account-filter="countries"][value="__unknown__"]').click();
     assert.equal(left.querySelectorAll('tbody tr').length,5); assert.ok(left.textContent.includes('品牌64'));
-    assert.ok(document.querySelector('#account-works').textContent.includes('尚无发布作品'));
+    await until(() => document.querySelector('#account-works').textContent.includes('暂无历史作品'), 'selected account history is empty');
   } finally { await ui.close(); }
 });
 

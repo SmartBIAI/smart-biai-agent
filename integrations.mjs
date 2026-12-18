@@ -3,8 +3,47 @@ import { agentInstructions, agentTools } from './agent.mjs';
 
 const socialRoot = 'https://border-api.biaibiai.com/open-api';
 const videoRoot = 'https://developer.biaibiai.com';
-const platforms = { 10: 'TikTok', 40: 'YouTube', 70: 'Instagram' };
+const platforms = { 10: 'TikTok', 20: 'Facebook', 40: 'YouTube', 70: 'Instagram' };
 const authorizations = { 10: '未授权', 20: '已授权', 30: '授权失败', 40: '授权异常' };
+const countMetrics = ['likes', 'views', 'shares', 'reach', 'comments', 'newFollowers', 'profileViews', 'websiteClicks', 'appDownloadClicks', 'favorites'];
+const decimalMetrics = ['fullVideoWatchedRate', 'totalTimeWatched', 'averageTimeWatched'];
+
+function count(value) {
+  if (Number.isSafeInteger(value) && value >= 0) return value;
+  return typeof value === 'string' && /^\d{1,20}$/.test(value) ? value : null;
+}
+
+function timestamp(value) {
+  return Number.isSafeInteger(value) && value > 0 && value <= 8.64e15 ? value : null;
+}
+
+function audience(value, field) {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap(item => {
+    const label = clean(item?.[field], 80);
+    const percentage = typeof item?.percentage === 'string' && item.percentage.trim() ? Number(item.percentage) : NaN;
+    return label && Number.isFinite(percentage) && percentage >= 0 && percentage <= 1 ? [{ [field]: label, percentage }] : [];
+  });
+}
+
+function publishedWork(item) {
+  const metrics = {};
+  for (const key of countMetrics) {
+    const value = count(item[key]);
+    if (value !== null) metrics[key] = value;
+  }
+  for (const key of decimalMetrics) {
+    const value = item[key];
+    if (Number.isFinite(value) && value >= 0 && (key !== 'fullVideoWatchedRate' || value <= 1)) metrics[key] = value;
+  }
+  return {
+    id: item.id, accountId: String(item.accountId), videoId: item.videoId == null ? null : String(item.videoId),
+    title: clean(item.title, 300), description: clean(item.description, 5000),
+    videoUrl: mediaUrl(item.videoUrl), thumbnailUrl: mediaUrl(item.thumbnailUrl),
+    publishTime: timestamp(item.publishTime), createTime: timestamp(item.createTime),
+    ai: item.aigc === 1 ? true : item.aigc === 0 ? false : null, metrics
+  };
+}
 
 export class IntegrationError extends Error {
   constructor(message, status, { retryable = false, uncertain = false, retryAfter = 0 } = {}) {
@@ -117,19 +156,28 @@ export function socialClient(config) {
       if (id) query.set('id', id);
       let limited = false;
       const accounts = [];
+      const seen = new Set();
       for (let page = 1; page <= maxPages; page++) {
         query.set('pageNo', String(page));
         const data = await call(`/v1/account/page?${query}`);
         if (!Array.isArray(data?.list)) throw unexpected('Smart BIAI 社媒');
+        const previous = seen.size;
         for (const item of data.list) {
-          const accountId = String(item.id ?? '');
-          if (!/^[1-9]\d{0,18}$/.test(accountId)) continue;
+          const accountId = String(item?.id ?? '');
+          if (!/^[1-9]\d{0,18}$/.test(accountId) || seen.has(accountId)) continue;
+          seen.add(accountId);
           const authStatus = Number(item.authStatus);
+          const platformName = Object.hasOwn(platforms, item.platform) ? platforms[item.platform] : '';
           const account = {
-            id: accountId, platform: platforms[item.platform] ?? '其他平台', name: String(item.name ?? item.alias ?? accountId),
+            id: accountId, platform: platformName || '其他平台', name: String(item.name ?? item.alias ?? accountId),
             alias: String(item.alias ?? ''), country: String(item.country ?? ''),
+            profileImage: mediaUrl(item.profileImage), followersCount: count(item.followersCount), createTime: timestamp(item.createTime),
+            followerDetail: {
+              audienceCountry: audience(item.followerDetail?.audienceCountry, 'country'),
+              audienceGender: audience(item.followerDetail?.audienceGender, 'gender')
+            },
             authStatus, authorization: authorizations[authStatus] ?? '待核实', expiry: String(item.expiryDate ?? ''),
-            canPublish: authStatus === 20 && Boolean(platforms[item.platform]) && (!/^\d{4}-\d\d-\d\d$/.test(item.expiryDate) || item.expiryDate >= new Date().toISOString().slice(0, 10))
+            canPublish: authStatus === 20 && Boolean(platformName) && (!/^\d{4}-\d\d-\d\d$/.test(item.expiryDate) || item.expiryDate >= new Date().toISOString().slice(0, 10))
           };
           const countryCodes = { 美国: 'US', 英国: 'GB', 日本: 'JP', 德国: 'DE', 法国: 'FR', 中国: 'CN', 加拿大: 'CA', 澳大利亚: 'AU' };
           const lowerCountry = country?.toLowerCase();
@@ -138,10 +186,18 @@ export function socialClient(config) {
           ].includes(account.country.toLowerCase()) || keyword && !`${account.name} ${account.alias}`.toLowerCase().includes(keyword.toLowerCase())) continue;
           accounts.push(account);
         }
-        if (id || data.list.length < 50 || Number(data.total) <= page * 50) break;
+        if (id || Number(data.total) <= page * 50 || !Number.isSafeInteger(Number(data.total)) && data.list.length < 50) break;
+        if (seen.size === previous) throw unexpected('Smart BIAI 社媒');
         if (page === maxPages) limited = true;
       }
       return { accounts, limited };
+    },
+    async works({ accountId, pageNo = 1, pageSize = 20 }) {
+      const query = new URLSearchParams({ accountId, status: '30', pageSize: String(pageSize), pageNo: String(pageNo) });
+      const data = await call(`/v1/publish/page?${query}`);
+      if (!Array.isArray(data?.list) || !Number.isSafeInteger(data.total) || data.total < 0) throw unexpected('Smart BIAI 社媒');
+      const list = data.list.filter(item => item?.status === 30 && String(item.accountId) === accountId && typeof item.id === 'string' && item.id).map(publishedWork);
+      return { list, total: data.total, hasMore: pageNo * pageSize < data.total };
     },
     publishBody(row, videoUrl) {
       return JSON.stringify([{
@@ -226,7 +282,7 @@ const intentRules = `你是 Smart BIAI 工作台的指令理解组件。只返�
 mediaType 必须为 image、video 或 unspecified，表示本次要求产出的成品类型。needsMediaChoice 为布尔值，用户未说明类型或同时要求图片和视频时为 true，不得默认生成视频。
 query,generate,generateImage,imageQuery,publish,taskQuery 为布尔值，可组合。generate 是视频生成，generateImage 是图片、海报、插画、封面、产品使用图等静态创作，二者不可同时为 true；图生视频只设置 generate。一张/两张/一幅通常表示图片，一条/一段视频或让参考图动起来表示视频。imageQuery 是查看已生成的图片或生图记录。查看发布任务用 taskQuery，不要当作发布；查看生成记录也不要开始生成。
 以当前 message 明确要求的成品为准，history 仅用于补充当前省略的信息，不能沿用上一次的视频类型覆盖本次的生图要求。attachments 只包含附件类型信息；参考图片既可用于生图也可用于视频，不能据此决定产出类型。你没有读取图像内容，不得捏造图片中的外观。prompt 保留用户对参考图中产品的引用，由生成模型结合参考素材处理。
-platform 只能是 TikTok、YouTube、Instagram 或空字符串。accountId 仅从用户消息中明确的数字 ID 提取，其他情况留空。
+platform 只能是 TikTok、Facebook、YouTube、Instagram 或空字符串。accountId 仅从用户消息中明确的数字 ID 提取，其他情况留空。
 keyword 是用户明确指定的账号名或别名，country 是用户明确指定的国家（优先 ISO 代码），缺省为空。不要补造账号。
 prompt 是图片或视频的具体提示词，可扩写用户创作需求，去掉账号、排期等操作指令；ratio 使用用户指定的画幅或留空；duration 为明确提到的整数秒、自动时长 -1 或 null。n 是用户明确要求的图片张数（1～8，缺省 1）；model 是用户明确指定的模型名或完整模型 ID，缺省留空。不要猜模型授权。
 title 和 description 为用户提供或基于当前对话建议的发布标题和描述。不要捏造产品承诺。仅在确有发布需求时填写文案建议。
