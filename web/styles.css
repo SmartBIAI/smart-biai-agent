@@ -540,3 +540,34 @@ tr.selected-row td { background: #f1eeff; }
 .recording-clip .detail-actions { margin-top: 8px; }
 .recording-player { margin-top: 14px; text-align: center; }
 .recording-player video { width: min(100%, 320px); max-height: 62dvh; margin-top: 8px; border-radius: 8px; background: #191526; }
+.recording-player video[data-format="16:9"] { width: 100%; }
+.recording-choice { display: flex; align-items: center; gap: 8px; min-height: 34px; width: fit-content; }
+.recording-choice input { flex: none; width: 17px; height: 17px; }
+.recording-draft-actions { padding-block: 6px; }
+.recording-draft-fields { display: grid; gap: 8px; }
+.recording-draft-fields label, .recording-focus-fields label { display: grid; gap: 4px; }
+.recording-draft-fields :is(input,select), .recording-focus-fields input { width: 100%; min-width: 0; }
+.recording-focus-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 4px 0 8px; }
+.recording-editor { width: min(920px, calc(100vw - 24px)); max-height: 90dvh; overflow: auto; }
+.recording-editor-grid { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 5fr); gap: 16px; margin-top: 12px; align-items: start; }
+.recording-source { position: sticky; top: 0; min-width: 0; }
+.recording-source video { display: block; width: 100%; max-height: 52dvh; margin: 7px 0; background: #191526; border-radius: 8px; }
+.recording-source-image { position: relative; margin: 7px 0; overflow: hidden; }
+.recording-source-image video { margin: 0; object-fit: contain; }
+.recording-source-image [data-focus-marker] { position: absolute; border: 2px solid #fbd34b; box-shadow: 0 0 0 600px rgba(14, 12, 23, .4); pointer-events: none; }
+.recording-source p { overflow-wrap: anywhere; }
+.recording-source a { display: inline-block; margin-left: 5px; }
+.recording-shot { margin: 10px 0; padding: 10px; display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 9px; min-width: 0; }
+.recording-shot legend { padding: 0 4px; font-weight: 650; }
+.recording-voice audio { width: 100%; max-width: 340px; }
+.recording-shot label { display: grid; gap: 4px; font-size: 12px; }
+.recording-shot label > :is(input, select, textarea) { min-width: 0; width: 100%; }
+.recording-shot .recording-choice { display: flex; }
+.recording-shot .recording-choice input { width: 17px; }
+.recording-time-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+@media (max-width: 620px) {
+  .recording-editor-grid { grid-template-columns: minmax(0, 1fr); }
+  .recording-source { position: static; }
+  .recording-source video { max-height: 42dvh; }
+  .recording-dialog button, .recording-editor button, .recording-dialog .recording-choice { min-height: 44px; }
+}

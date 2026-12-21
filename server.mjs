@@ -2,13 +2,13 @@ import { createServer } from 'node:http';
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { open, rename, unlink, stat } from 'node:fs/promises';
-import { extname, isAbsolute, resolve } from 'node:path';
+import { basename, extname, isAbsolute, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { parseEnv } from 'node:util';
 import { accounts, generationResult, interpret, models, imageModels, mockAccountWorks } from './mock.mjs';
-import { socialClient, understand, videoClient, imageClient, planAgent, suggestContentPlan, composeContent } from './integrations.mjs';
+import { socialClient, understand, videoClient, imageClient, planAgent, suggestContentPlan, composeContent, planRecording, planRecordingDrafts } from './integrations.mjs';
 import { runConversationAgent, agentProtocol } from './agent.mjs';
 import { mockAgentPlanner } from './agent-mock.mjs';
 import { videoParameters, validateVideoReferences, mockVideoCredits } from './generation-models.js';
@@ -22,6 +22,9 @@ import { createAutomation, wallTime } from './automation.mjs';
 import { automationDraftChanges, collectAutomationDraft } from './automation-draft.mjs';
 import { createContentOperations } from './content-operations.mjs';
 import { createRecordingJobs } from './recording-jobs.mjs';
+import { createVoiceCatalog, validSpeaker } from './voice-catalog.mjs';
+import { doubaoNarration } from './doubao-tts.mjs';
+import { analyzeRecording, planRecordingLocally, planDraftsLocally, recordingDraftInstructions } from './recording-analysis.mjs';
 import { validateAccountFilters } from './web/account-properties.js';
 import { httpsOrigin, mediaTypes, normalizeOssRegion, ossEndpoint, ossReferenceLinks, signedLocalMedia, storagePrefix, verifyLocalMedia } from './media-storage.mjs';
 
@@ -364,8 +367,10 @@ const groups = {
   social: { publicFields: ['appId'], secret: 'accessToken' },
   video: { publicFields: [], secret: 'apiKey' },
   ai: { publicFields: ['provider', 'model'], secret: 'apiKey' },
+  tts: { publicFields: [], secret: 'apiKey' },
   preferences: { publicFields: ['zone'] }
 };
+const recordingVoices = createVoiceCatalog(database);
 
 function readSetting(name) {
   return JSON.parse(getSetting.get(name)?.value ?? '{}');
@@ -399,6 +404,9 @@ function configuration(name, saved = readSetting(name)) {
   } else if (name === 'video') {
     fields = {};
     fallback = env('BIAI_VIDEO_API_KEY', 'biai_video_api_key', 'biai_video_key');
+  } else if (name === 'tts') {
+    fields = {};
+    fallback = env('BIAI_RECORDING_TTS_API_KEY', 'tts2_0_key');
   } else {
     const deepseek = env('DEEPSEEK_API_KEY', 'deepseek_api_key', 'dp_api_key');
     const doubao = env('ARK_API_KEY', 'DOUBAO_API_KEY', 'doubao_api_key');
@@ -419,7 +427,12 @@ function settingView(name) {
   const saved = readSetting(name);
   if (name === 'preferences') return saved;
   const { key, scope, ...config } = configuration(name, saved);
-  return { ...config, hasSecret: Boolean(key), hasSavedSecret: Boolean(saved.encrypted) };
+  let catalog;
+  if (name === 'tts') {
+    const { source, synced, total, verified } = recordingVoices.view(scope);
+    catalog = { source, synced, total, verified };
+  }
+  return { ...config, hasSecret: Boolean(key), hasSavedSecret: Boolean(saved.encrypted), ...(catalog ? { catalog } : {}) };
 }
 
 function storageConfiguration(saved = readSetting('storage')) {
@@ -822,7 +835,36 @@ const contentOperations=createContentOperations(database,{
   }
 });
 
-const recordingJobs = createRecordingJobs(database, { directory, file: getUpload, project: contentOperations.project });
+function recordingNarration(mode) {
+  if (mode !== 'live' || process.env.BIAI_RECORDING_VOICE === 'off') return null;
+  const connection = configuration('tts');
+  if (!connection.ready) return null;
+  const env = currentEnv();
+  const rate = env('BIAI_RECORDING_TTS_SPEECH_RATE');
+  return { key: connection.key, scope: connection.scope, speaker: env('BIAI_RECORDING_TTS_SPEAKER') || undefined, speechRate: rate ? Number(rate) : 0 };
+}
+
+const recordingJobs = createRecordingJobs(database, { directory, file: getUpload, project: contentOperations.project,
+  narration: recordingNarration, voices: recordingVoices,
+  analyze: (file, folder, { mode, goals, workflow }) => {
+    const env = currentEnv();
+    const cloud = mode === 'live' && env('BIAI_RECORDING_ANALYSIS_PROVIDER') === 'cloud';
+    const localPort = Number(env('BIAI_RECORDING_LOCAL_PORT'));
+    const ai = cloud ? configuration('ai') : null;
+    const model = cloud ? env('BIAI_RECORDING_VISION_MODEL') : '';
+    const key = model ? env('BIAI_RECORDING_VISION_API_KEY') || (ai?.provider === 'doubao' ? ai.key : '') || env('ARK_API_KEY', 'DOUBAO_API_KEY', 'doubao_api_key') : '';
+    const vision = model && key ? { provider: 'doubao', model, key } : null;
+    const local = !cloud && Number.isInteger(localPort) && localPort > 0 && localPort <= 65535;
+    const localModel = env('BIAI_RECORDING_LOCAL_MODEL') || 'recording';
+    return analyzeRecording(file, folder, {
+      workflow, goals, includeFrames: Boolean(vision), whisper: env('BIAI_RECORDING_WHISPER'), whisperModel: env('BIAI_RECORDING_WHISPER_MODEL'),
+      plan: local ? evidence => planRecordingLocally(localPort, localModel, evidence) :
+        vision || ai?.ready ? (evidence, frames) => planRecording(vision || ai, evidence, frames) : undefined,
+      planDrafts: local ? input => planDraftsLocally(localPort, localModel, input) :
+        vision || ai?.ready ? (input, frames) => planRecordingDrafts(vision || ai, recordingDraftInstructions, input, frames) : undefined
+    });
+  }
+});
 
 function latestAutomationDraft(chat) {
   const last = chat.findLast(entry => ['draft', 'saved'].includes(entry.automation?.kind))?.automation;
@@ -1010,10 +1052,13 @@ async function api(request, path, searchParams) {
   if (!['mock', 'live'].includes(mode)) fail(400, '运行模式无效。');
   const conversation = path.match(/^\/api\/conversations\/([a-f\d-]+)$/i);
   if (method === 'GET') {
+    if (path === '/api/recordings/voices') return recordingVoices.view(recordingNarration(mode)?.scope);
     const projectRecordings = path.match(/^\/api\/projects\/([a-f\d-]+)\/recordings$/i);
     if (projectRecordings) return recordingJobs.list(mode, projectRecordings[1]);
     const recording = path.match(/^\/api\/recordings\/([a-f\d-]+)$/i);
     if (recording) return recordingJobs.get(mode, recording[1]);
+    const editRecording = path.match(/^\/api\/recordings\/([a-f\d-]+)\/(introduction|tutorial|review|[a-f\d-]{36})\/edit$/i);
+    if (editRecording) return recordingJobs.edit(mode, editRecording[1], editRecording[2]);
     if (path === '/api/projects') return contentOperations.projects(mode);
     if (/^\/api\/projects\/[a-f\d-]+$/i.test(path)) return contentOperations.project(mode,path.split('/').at(-1));
     if (path === '/api/campaigns') return contentOperations.campaigns(mode);
@@ -1048,8 +1093,35 @@ async function api(request, path, searchParams) {
     const refreshWorks = path.match(/^\/api\/accounts\/([1-9]\d{0,18})\/works\/sync$/);
     if (refreshWorks) return socialWorks(mode, refreshWorks[1], 1, true);
     if (path === '/api/recordings') return recordingJobs.create(mode, body);
-    const redo = path.match(/^\/api\/recordings\/([a-f\d-]+)\/(introduction|tutorial|review)\/redo$/i);
-    if (redo) return recordingJobs.redo(mode, redo[1], redo[2], body.revision);
+    if (path === '/api/settings/tts/voices/sync') {
+      await recordingVoices.sync();
+      return settingView('tts');
+    }
+    if (path === '/api/recordings/voices/recommend') {
+      return recordingJobs.suggestions(mode, validId(body.projectId), {
+        title: validateText(body.title ?? '', 58, '成片标题', false),
+        goal: validateText(body.goal ?? '', 140, '视频用途', false),
+        text: validateText(body.text ?? '', 640, '旁白', false)
+      });
+    }
+    if (path === '/api/recordings/voices/preview') {
+      const config = recordingNarration(mode);
+      if (!config) fail(422, '请切换到真实模式，并在连接设置配置豆包语音 2.0 密钥。');
+      const speaker = validateText(body.voiceId, 128, '音色 ID');
+      if (!validSpeaker(speaker)) fail(422, '请输入有效的豆包音色 ID。');
+      const paragraph = validateText(body.text, 60, '试听旁白').replace(/\s+/gu, ' ');
+      const file = await doubaoNarration(resolve(directory, 'voice-previews', config.scope), paragraph, { ...config, speaker });
+      recordingVoices.verify(config.scope, speaker);
+      return { id: basename(file, '.mp3') };
+    }
+    const confirmRecording = path.match(/^\/api\/recordings\/([a-f\d-]+)\/confirm$/i);
+    if (confirmRecording) return recordingJobs.confirm(mode, confirmRecording[1], body.selected);
+    const addRecording = path.match(/^\/api\/recordings\/([a-f\d-]+)\/drafts$/i);
+    if (addRecording) return recordingJobs.addDraft(mode, addRecording[1]);
+    const saveRecording = path.match(/^\/api\/recordings\/([a-f\d-]+)\/([a-f\d-]{36})\/draft$/i);
+    if (saveRecording) return recordingJobs.saveDraft(mode, saveRecording[1], saveRecording[2], body);
+    const redo = path.match(/^\/api\/recordings\/([a-f\d-]+)\/(introduction|tutorial|review|[a-f\d-]{36})\/redo$/i);
+    if (redo) return recordingJobs.redo(mode, redo[1], redo[2], body.revision, body.shots, body);
     if (path === '/api/projects/save') return contentOperations.saveProject(mode,body);
     if (path === '/api/campaigns/suggest') return {entries:await contentOperations.suggest(mode,body)};
     if (path === '/api/campaigns/save') return contentOperations.saveCampaign(mode,body);
@@ -1094,7 +1166,7 @@ async function api(request, path, searchParams) {
       if (!result.changes && row.status !== 'canceled') fail(409, '这条任务已开始发布，无法取消预约。');
       return publicationView(getPublication.get(id));
     }
-    const settings = path.match(/^\/api\/settings\/(social|video|ai|preferences)$/);
+    const settings = path.match(/^\/api\/settings\/(social|video|ai|tts|preferences)$/);
     if (settings) return configure(settings[1], body);
   }
   fail(404, '未找到请求的资源。');
@@ -1196,12 +1268,28 @@ const server = createServer(async (request, response) => {
       return;
     }
     if (request.method === 'POST' && !access.validOrigin(request.headers.origin)) fail(403, '请求来源无效。');
-    const rendered = path.match(/^\/api\/recordings\/([a-f\d-]+)\/(introduction|tutorial|review)\/video$/i);
-    if (rendered && ['GET', 'HEAD'].includes(request.method)) {
+    const voicePreview = path.match(/^\/api\/recordings\/voices\/previews\/([a-f\d]{64})$/);
+    if (voicePreview && ['GET', 'HEAD'].includes(request.method)) {
+      const config = recordingNarration('live');
+      if (!config) fail(404, '找不到这段试听音频。');
+      const file = resolve(directory, 'voice-previews', config.scope, `${voicePreview[1]}.mp3`);
+      const info = await stat(file).catch(() => null);
+      if (!info?.isFile()) fail(404, '找不到这段试听音频。');
+      return await sendMediaFile(request, response, { path: file, size: info.size }, '.mp3', 'inline');
+    }
+    const recordingVideo = path.match(/^\/api\/recordings\/([a-f\d-]+)\/(?:(introduction|tutorial|review|[a-f\d-]{36})\/video|source)$/i);
+    if (recordingVideo && ['GET', 'HEAD'].includes(request.method)) {
       const mode = url.searchParams.get('mode') ?? 'mock';
       if (!['mock', 'live'].includes(mode)) fail(400, '运行模式无效。');
-      const artifact = await recordingJobs.artifact(mode, rendered[1], rendered[2]);
-      const disposition = url.searchParams.has('download') ? `attachment; filename="biai-agent-${rendered[2]}-v${artifact.revision}.mp4"` : 'inline';
+      const [, id, purpose] = recordingVideo;
+      if (!purpose) {
+        const source = await recordingJobs.source(mode, id);
+        const extension = extname(source.name).toLowerCase();
+        const disposition = url.searchParams.has('download') ? `attachment; filename="biai-agent-recording${extension}"` : 'inline';
+        return await sendMediaFile(request, response, source, extension, disposition);
+      }
+      const artifact = await recordingJobs.artifact(mode, id, purpose);
+      const disposition = url.searchParams.has('download') ? `attachment; filename="biai-agent-${purpose}-v${artifact.revision}.mp4"` : 'inline';
       return await sendMediaFile(request, response, artifact, '.mp4', disposition);
     }
     if (['GET', 'HEAD'].includes(request.method) && demoAssets.has(path)) {

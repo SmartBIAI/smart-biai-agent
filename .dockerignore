@@ -16,6 +16,9 @@
 !content-operations.mjs
 !recording-jobs.mjs
 !recording-media.mjs
+!recording-analysis.mjs
+!doubao-tts.mjs
+!voice-catalog.mjs
 !image-jobs.mjs
 !generation-models.js
 !agent.mjs

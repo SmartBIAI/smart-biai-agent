@@ -11,7 +11,7 @@ COPY web-sessions.mjs ./
 COPY account-tags.mjs social-data.mjs ./
 COPY automation.mjs automation-draft.mjs ./
 COPY content-operations.mjs ./
-COPY recording-jobs.mjs recording-media.mjs ./
+COPY recording-jobs.mjs recording-media.mjs recording-analysis.mjs doubao-tts.mjs voice-catalog.mjs ./
 COPY web/index.html web/app.js web/styles.css web/workbench.css ./web/
 COPY web/account-properties.js web/account-tag-controls.js ./web/
 COPY web/automation.js ./web/

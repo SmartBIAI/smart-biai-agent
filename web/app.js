@@ -1211,11 +1211,12 @@ function renderTaskDetail(item) {
     ${['scheduled', 'awaiting_review'].includes(item.status) ? `<button class="button danger" data-action="cancel" data-id="${esc(item.id)}">取消排期</button>` : ''}</div>`;
 }
 
-function settingsCard(name, symbol, title, detail, fields) {
-  const config = state.settings[name];
+function settingsCard(name, symbol, title, detail, fields, extra = '') {
+  const config = state.settings[name] || {};
   const problem = state.issues[name];
   return `<form class="panel settings-card" data-form="settings" data-name="${name}"><span class="card-icon">${icon(symbol, 22)}</span><h2>${title}</h2><p>${detail}</p>${fields}
-    ${name === 'ai' ? '' : '<a class="text-button official" href="https://www.biaibiai.com/" target="_blank" rel="noreferrer">去 Smart BIAI 获取连接信息 ↗</a>'}
+    ${['ai', 'tts'].includes(name) ? '' : '<a class="text-button official" href="https://www.biaibiai.com/" target="_blank" rel="noreferrer">去 Smart BIAI 获取连接信息 ↗</a>'}
+    ${extra}
     ${problem ? `<p class="field-note">${esc(problem)}</p>` : ''}
     <p class="form-error" role="alert" hidden></p><div class="settings-actions">${config.ready ? badge(config.source === 'env' ? '已从本地文件或环境读取' : '已保存', 'purple') : badge('还未设置')}<button class="button" type="submit">保存</button></div>
     ${config.hasSavedSecret ? '<button class="text-button clear-secret" type="button" data-action="clear-secret">清除已保存密钥</button>' : ''}</form>`;
@@ -1240,15 +1241,23 @@ function renderStorageSettings(config) {
 }
 
 function renderSettings() {
-  const { social, video, ai, storage } = state.settings;
+  const { social, video, ai, storage, tts = {} } = state.settings;
   const provider = ai.provider || 'deepseek';
   main.innerHTML = `<section class="page">${heading('连接设置', '连接 Smart BIAI，并选择 Agent 使用的 AI 服务。')}
     <div class="settings-grid">
     ${settingsCard('social', 'accounts', 'Smart BIAI 社媒', '查看已连接的社媒账号并发布视频。', `<label>App ID<input name="appId" required maxlength="160" value="${esc(social.appId)}" placeholder="输入 Smart BIAI App ID"></label>${secret('accessToken', social.hasSecret, 'Access Token')}`)}
     ${settingsCard('video', 'image', 'Smart BIAI 图片与视频生成', '使用同一应用密钥，读取已开通的生图和视频模型。', secret('apiKey', video.hasSecret, 'API Key'))}
     ${settingsCard('ai', 'agent', '对话 AI', '选择帮你理解指令和撰写文案的 AI。', `<fieldset class="mode" aria-label="对话模型服务"><label><input type="radio" name="provider" value="deepseek"${provider === 'deepseek' ? ' checked' : ''}> DeepSeek</label><label><input type="radio" name="provider" value="doubao"${provider === 'doubao' ? ' checked' : ''}> 豆包</label></fieldset><label>模型 ID<input name="model" required maxlength="160" value="${esc(ai.model)}" placeholder="填入账号已开通的模型 ID"></label>${secret('apiKey', ai.hasSecret, 'API Key')}`)}
+    ${settingsCard('tts', 'agent', '豆包语音 2.0', '用于录屏成片的旁白。', secret('apiKey', tts.hasSecret, '语音 API Key'),
+      `<div class="settings-actions"><button class="button" type="button" data-action="sync-tts-voices">同步音色</button><p class="field-note" data-tts-voice-status role="status">${esc(ttsCatalogText(tts.catalog))}</p></div><p class="field-note">同步豆包官方公开目录。通过当前密钥试听或合成成功后，音色会标记为已验证。</p>`)}
     </div>${renderStorageSettings(storage)}<form class="panel timezone-card" data-form="settings" data-name="preferences"><div><h2>默认时区</h2><p>新建预约时会默认使用这个时区。</p></div><label class="sr-only" for="zone-setting">默认时区</label><select id="zone-setting" name="zone">${zoneOptions(defaultZone())}</select><button class="button" type="submit">保存</button><p class="form-error" role="alert" hidden></p></form>
   </section>`;
+}
+
+function ttsCatalogText(catalog) {
+  if (!catalog) return '待同步音色目录';
+  const source = catalog.synced ? `上次同步 ${dateFormat(catalog.synced)}` : '内置候选';
+  return `${source} · ${catalog.total} 个音色 · ${catalog.verified} 个已验证`;
 }
 
 function textEntry(text, details = {}) { state.chat.push({ type: 'text', text, ...details }); }
@@ -1581,7 +1590,7 @@ async function submitForm(form, clearSecret = false) {
       const name = form.dataset.name;
       state.settings[name] = await request(`settings/${name}`, { ...values, clearSecret });
       if (name === 'social') { state.accountSync = null; state.historyWorks = null; state.socialSync = null; }
-      if (state.mode === 'live' && !['preferences', 'storage'].includes(name)) {
+      if (state.mode === 'live' && !['preferences', 'storage', 'tts'].includes(name)) {
         const updated = await request('bootstrap');
         Object.assign(state, updated);
         accountTagControls.setData(updated.accountTags);
@@ -1889,6 +1898,17 @@ main.addEventListener('click', async event => {
         notify('已取消排期。');
       } catch (error) { notify(error.message); control.disabled = false; }
       break;
+    case 'sync-tts-voices': {
+      control.disabled = true;
+      const status = control.form.querySelector('[data-tts-voice-status]');
+      status.textContent = '正在同步音色…';
+      try {
+        state.settings.tts = await request('settings/tts/voices/sync', {});
+        status.textContent = ttsCatalogText(state.settings.tts.catalog);
+      } catch (error) { status.textContent = error.message; }
+      finally { control.disabled = false; }
+      break;
+    }
     case 'clear-secret':
       if (window.confirm('清除此服务保存的密钥？')) void submitForm(control.form, true);
       break;
