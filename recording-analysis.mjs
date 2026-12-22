@@ -407,8 +407,9 @@ async function transcribe(file, directory, duration, stream, configured, model) 
     await runRecordingTool('ffmpeg', ['-nostdin', '-v', 'error', '-y', '-protocol_whitelist', 'file', '-f', 'mov', '-i', file,
       '-map', `0:${stream.index}`, '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wav], directory);
     const binary = /[/\\]/.test(configured) ? resolve(configured) : configured;
+    const timeout = Math.min(900_000, Math.max(240_000, Math.ceil(duration * 8000)));
     await exec(binary, ['-m', resolve(model), '-f', wav, '-l', 'auto', '-ml', '54', '-oj', '-of', output, '-ng', '-t', '4'],
-      { cwd: directory, timeout: 240_000, maxBuffer: 1_000_000, windowsHide: true });
+      { cwd: directory, timeout, maxBuffer: 1_000_000, windowsHide: true });
     const data = JSON.parse(await readFile(`${output}.json`, 'utf8'));
     const segments = (data.transcription ?? []).flatMap(block => {
       const raw = bounded(block.text, 360);

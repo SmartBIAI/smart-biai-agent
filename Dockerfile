@@ -8,6 +8,15 @@ RUN mkdir whisper && tar -xzf whisper.tar.gz --strip-components=1 -C whisper \
       -DGGML_SSE42=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF \
     && cmake --build out --target whisper-cli --parallel 4
 
+FROM whisper-build AS whisper-accelerated
+ARG TARGETARCH
+RUN if [ "$TARGETARCH" = amd64 ]; then \
+      cmake -S whisper -B out-avx2 -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+        -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DGGML_NATIVE=OFF \
+        -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=OFF \
+        && cmake --build out-avx2 --target whisper-cli --parallel 4; \
+    else mkdir -p out-avx2/bin && cp out/bin/whisper-cli out-avx2/bin/whisper-cli; fi
+
 FROM scratch AS asr-model
 ADD --checksum=sha256:ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin /ggml-small-q5_1.bin
 
@@ -42,6 +51,23 @@ COPY web/tutorial.html web/tutorial.js web/tutorial.css ./web/
 COPY web/brand/ ./web/brand/
 COPY web/demo-assets/sample-video.mp4 web/demo-assets/sample-cover.jpg ./web/demo-assets/
 COPY LICENSE ./
+RUN install -d -m 0755 /usr/local/libexec \
+    && mv /usr/local/bin/whisper-cli /usr/local/libexec/whisper-cli-generic
+COPY --from=whisper-accelerated /build/out-avx2/bin/whisper-cli /usr/local/libexec/whisper-cli-avx2
+RUN <<'INSTALL_WHISPER'
+cat > /usr/local/bin/whisper-cli <<'WHISPER_CLI'
+#!/bin/sh
+flags=$(grep -m 1 '^flags[[:space:]]*:' /proc/cpuinfo 2>/dev/null || true)
+for feature in sse4_2 avx avx2 fma f16c; do
+    case " $flags " in
+        *" $feature "*) ;;
+        *) exec /usr/local/libexec/whisper-cli-generic "$@" ;;
+    esac
+done
+exec /usr/local/libexec/whisper-cli-avx2 "$@"
+WHISPER_CLI
+chmod 0755 /usr/local/bin/whisper-cli
+INSTALL_WHISPER
 RUN mkdir -p /data && chown node:node /data
 USER node
 RUN echo 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb  /usr/local/share/whisper/ggml-small-q5_1.bin' | sha256sum -c - \
