@@ -1,7 +1,28 @@
+FROM node:22-bookworm-slim AS whisper-build
+WORKDIR /build
+RUN apt-get update && apt-get install -y --no-install-recommends cmake g++ make && rm -rf /var/lib/apt/lists/*
+ADD --checksum=sha256:870ba21409cdf66697dc4db15ebdb13bc67037d76c7cc63756c81471d8f1731a https://codeload.github.com/ggml-org/whisper.cpp/tar.gz/refs/tags/v1.8.3 /build/whisper.tar.gz
+RUN mkdir whisper && tar -xzf whisper.tar.gz --strip-components=1 -C whisper \
+    && cmake -S whisper -B out -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+      -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DGGML_NATIVE=OFF \
+      -DGGML_SSE42=OFF -DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_BMI2=OFF \
+    && cmake --build out --target whisper-cli --parallel 4
+
+FROM scratch AS asr-model
+ADD --checksum=sha256:ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin /ggml-small-q5_1.bin
+
 FROM node:22-bookworm-slim
 ENV NODE_ENV=production BIAI_HOST=0.0.0.0 PORT=4173 BIAI_DATA_DIR=/data
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-noto-cjk espeak-ng && rm -rf /var/lib/apt/lists/*
+ENV BIAI_RECORDING_WHISPER=/usr/local/bin/whisper-cli \
+    BIAI_RECORDING_WHISPER_MODEL=/usr/local/share/whisper/ggml-small-q5_1.bin
+COPY --from=whisper-build /build/out/bin/whisper-cli /usr/local/bin/whisper-cli
+COPY --from=whisper-build /build/whisper/LICENSE /usr/local/share/doc/whisper.cpp/LICENSE
+COPY --from=asr-model --chmod=644 /ggml-small-q5_1.bin /usr/local/share/whisper/ggml-small-q5_1.bin
+ADD --chmod=644 --checksum=sha256:b5d65a59060e68c4ff940e1eddfa6f94b2d68fdf58ed7f4dd57721c997e35e9d https://raw.githubusercontent.com/openai/whisper/v20240930/LICENSE /usr/local/share/doc/openai-whisper/LICENSE
+RUN echo 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb  /usr/local/share/whisper/ggml-small-q5_1.bin' | sha256sum -c - \
+    && whisper-cli --help >/dev/null 2>&1
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
 COPY server.mjs integrations.mjs live-jobs.mjs mock.mjs media-storage.mjs web-access.mjs ./

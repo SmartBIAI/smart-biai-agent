@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { planFromEvidence, recommendRecordingDrafts, validateRecordingPlan } from '../recording-analysis.mjs';
+import { draftInput, planFromEvidence, recommendRecordingDrafts, validateRecordingPlan } from '../recording-analysis.mjs';
 import { recordingEditPlan } from '../recording-media.mjs';
 
 test('recognized evidence yields editable time ranges and narration without requiring named workbench pages', () => {
@@ -48,4 +48,45 @@ test('offline analysis selects from timed speech and corroborating subtitle or v
   }
   assert.ok(planFromEvidence({ ...evidence, speech: [] }));
   assert.equal(planFromEvidence({ ...evidence, speech: [], screenText: [] }), null);
+});
+
+test('screen fields remain selectable time ranges and cannot become verbatim narration', () => {
+  const screen = '名稱 / 私人帳號 A / 影片期數 6 / 發布時間 02:40 / 保存设置';
+  const evidence = { duration: 56, speech: [], screenText: [{ time: 19, text: screen, confidence: 92 }], visualChanges: [18.9] };
+  const goals = ['表格设置演示 | 查看发布信息'];
+  assert.equal(draftInput(evidence, goals, true).candidates[0].source, 'screen');
+  const result = recommendRecordingDrafts(evidence, goals, true, { drafts: [{ goalIndex: 1, title: '表格设置演示', format: '9:16',
+    shots: [{ candidate: 1, text: screen }] }] });
+  assert.deepEqual(result.drafts, []);
+  assert.equal(result.steps.length, 1);
+  assert.match(result.automaticIssue, /表格设置演示/);
+});
+
+test('a partial planner answer keeps its saved purpose and supported missing purposes fill from local speech', () => {
+  const sections = ['新建预算表并填写項目資料。', '导入工作记录并核对列名。', '在设置里调整筛选範圍。',
+    '选择付款帳號并检查审批结果。', '检查是否通过人工審核。', '确认保存并查看生成的图表。'];
+  const speech = sections.map((text, i) => ({ text, start: 2 + i * 9, end: 8 + i * 9 }));
+  const evidence = { duration: 57, speech, screenText: [], visualChanges: [] };
+  const goals = ['从零制作第一份操作指南', '核对付款账号和人工审核 | 付款账号、人工审核', '新增未出现的内容 | 观看海底电缆'];
+  const result = recommendRecordingDrafts(evidence, goals, true, { drafts: [{ goalIndex: 2, title: '查看付款审核', format: '9:16',
+    shots: [{ candidate: 4, text: '先核对用于付款的账号。' }, { candidate: 5, text: '接着查看人工审核的结果。' }] }] });
+  assert.deepEqual(result.drafts.map(draft => draft.title), ['从零制作第一份操作指南', '核对付款账号和人工审核']);
+  assert.ok(result.drafts[0].shots[0].start < 12);
+  assert.ok(result.drafts[0].shots.at(-1).end > 46);
+  assert.equal(result.drafts[1].shots[0].text, '先核对用于付款的账号。');
+  assert.match(result.automaticIssue, /新增未出现的内容/);
+  const fallback = recommendRecordingDrafts(evidence, goals.slice(1, 2), true);
+  assert.ok(fallback.drafts[0].shots.some(shot => /人工[审審]核/u.test(shot.text)));
+  assert.ok(fallback.drafts[0].shots.every(shot => !shot.text.includes('图表')));
+});
+
+test('local speech corrects a unique homophone only from a requested term', () => {
+  const evidence = { duration: 25, speech: [{ start: 4, end: 13, text: '打开全重面板，然后修改数值。', language: 'zh' }], screenText: [], visualChanges: [] };
+  const first = goals => draftInput(evidence, goals, true).candidates[0].text;
+  assert.match(first(['设置权重']), /打开权重面板/);
+  assert.match(first(['设置权重、全重']), /打开全重面板/);
+  assert.match(first(['调整数值']), /打开全重面板/);
+  const checked = draftInput({ ...evidence, speech: [{ ...evidence.speech[0], text: '逐条核对编辑并保存设置。' }] },
+    ['单条和总积分、启用前核对'], true);
+  assert.match(checked.candidates[0].text, /逐条核对编辑/);
 });

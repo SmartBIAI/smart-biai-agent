@@ -58,7 +58,7 @@ export function createRecordingControls({ document, request, upload, escape: esc
       const choice = clip.status === 'draft' ? `<label class="recording-choice"><input type="checkbox" aria-label="选择 ${esc(clip.title)}" data-draft-choice="${esc(clip.purpose)}" ${clip.draftReady ? (state.choices.get(clip.purpose) === false ? '' : 'checked') : 'disabled'}><span>${clip.draftReady ? `原片选段 ${Math.round(clip.plannedDuration)} 秒 · ${esc(clip.format)}` : '请先添加选段和旁白'}</span></label>` : '';
       return `<article class="panel recording-clip"><div class="detail-title"><h3>${esc(clip.title)}</h3><span class="badge ${clip.status === 'completed' ? 'green' : clip.status === 'failed' ? 'red' : 'gray'}">${esc(labels[clip.status])}</span></div>${clip.goal ? `<p class="field-note">${esc(clip.goal)}</p>` : ''}${choice}${specs}${clip.error ? `<p class="form-error">${esc(clip.error)}</p>` : ''}<div class="detail-actions">${actions}${edit}${redo}</div></article>`;
     }).join('') : '';
-    const summary = drafts.length ? '<h3>确认成片草稿</h3><p class="field-note">预览和修改原片选段、旁白与画幅，再勾选要制作的视频。</p>' : '';
+    const summary = drafts.length ? '<h3>确认成片草稿</h3><p class="field-note">可以直接勾选已有草稿制作，也可以先预览、调整选段与旁白。</p>' : '';
     const footer = active?.stage === 'ready' ? `<div class="detail-actions recording-draft-actions">${active.clips.length < 5 ? '<button class="button" type="button" data-add-draft>添加自定义草稿</button>' : ''}${drafts.length ? '<button class="button primary" type="button" data-confirm-recordings>制作所选视频</button>' : ''}</div>` : '';
     content.innerHTML = !active ? '<p class="empty-note">选择文件后开始分析。</p>' : `${summary}${cards}${footer}`;
     const confirm = content.querySelector('[data-confirm-recordings]');
@@ -67,10 +67,13 @@ export function createRecordingControls({ document, request, upload, escape: esc
       active.analyzed ? '正在剪辑成片，可关闭窗口，稍后回来查看。' : '正在分析原片口述、画面文字和画面变化，可关闭窗口。' :
       active?.analysisError || (active?.stage === 'ready' && !active.clips.length ? '原片已分析，可以添加自定义草稿选段。' : '');
     const signal = active?.evidence;
-    const sources = signal ? [signal.speech === 'used' && '原片口述', signal.captions > 0 && '画面文字',
+    const sources = signal ? [signal.speech === 'used' && '原片口述', signal.subtitles > 0 && '视频内字幕', signal.captions > 0 && '画面文字',
       signal.changes > 0 && '画面切换', signal.frames > 0 && '原片截图'].filter(Boolean) : [];
     const sourceNote = dialog.querySelector('[data-recording-evidence]');
-    if (sourceNote) sourceNote.textContent = sources.length ? `本次分析依据：${sources.join('、')}` : '';
+    const speechNote = signal?.speech === 'not-configured' ? '原片含音轨，启用口述转写后可把旁白纳入分析。' :
+      signal?.speech === 'unavailable' ? '本次口述转写失败，可检查转写配置后重新分析。' :
+      signal?.speech === 'disabled' ? '当前部署已关闭口述转写。' : '';
+    if (sourceNote) sourceNote.textContent = [sources.length ? `本次分析参考了${sources.join('、')}。` : '', speechNote].filter(Boolean).join(' ');
     clearTimeout(timer);
     if (pending(active)) timer = setTimeout(() => void refreshSelected(), 1800);
   }
