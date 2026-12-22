@@ -17,12 +17,11 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-noto-cjk espeak-ng && rm -rf /var/lib/apt/lists/*
 ENV BIAI_RECORDING_WHISPER=/usr/local/bin/whisper-cli \
     BIAI_RECORDING_WHISPER_MODEL=/usr/local/share/whisper/ggml-small-q5_1.bin
+RUN install -d -m 0755 /usr/local/share/whisper /usr/local/share/doc/whisper.cpp /usr/local/share/doc/openai-whisper
 COPY --from=whisper-build /build/out/bin/whisper-cli /usr/local/bin/whisper-cli
 COPY --from=whisper-build /build/whisper/LICENSE /usr/local/share/doc/whisper.cpp/LICENSE
 COPY --from=asr-model --chmod=644 /ggml-small-q5_1.bin /usr/local/share/whisper/ggml-small-q5_1.bin
 ADD --chmod=644 --checksum=sha256:b5d65a59060e68c4ff940e1eddfa6f94b2d68fdf58ed7f4dd57721c997e35e9d https://raw.githubusercontent.com/openai/whisper/v20240930/LICENSE /usr/local/share/doc/openai-whisper/LICENSE
-RUN echo 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb  /usr/local/share/whisper/ggml-small-q5_1.bin' | sha256sum -c - \
-    && whisper-cli --help >/dev/null 2>&1
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
 COPY server.mjs integrations.mjs live-jobs.mjs mock.mjs media-storage.mjs web-access.mjs ./
@@ -45,6 +44,9 @@ COPY web/demo-assets/sample-video.mp4 web/demo-assets/sample-cover.jpg ./web/dem
 COPY LICENSE ./
 RUN mkdir -p /data && chown node:node /data
 USER node
+RUN echo 'ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb  /usr/local/share/whisper/ggml-small-q5_1.bin' | sha256sum -c - \
+    && test -r /usr/local/share/doc/openai-whisper/LICENSE \
+    && whisper-cli --help >/dev/null 2>&1
 EXPOSE 4173
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:4173/healthz',{signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
