@@ -3,12 +3,12 @@ const statusLabels = {
   pending: '等待生成', generating: '生成中', review: '准备待审排期', release: '准备排期', awaiting_review: '已排期 · 待审核', scheduled: '已排期',
   queued: '等待发布', submitting: '正在发送', queued_upstream: '平台处理中', publishing: '发布中',
   completed: '发布完成', failed: '失败', expired: '素材已过期', missed: '已错过', rejected: '审核未通过',
-  canceled: '已取消', unknown: '状态待确认'
+  canceled: '已取消', unknown: '状态待确认', needs_material: '待调整成片', superseded:'已由新版排期替换'
 };
 const actionLabels = { enable: '启用规则', pause: '暂停规则', run: '立即执行一次' };
 const zones = ['Asia/Shanghai', 'Asia/Tokyo', 'Asia/Jakarta', 'Asia/Kuala_Lumpur', 'Asia/Kolkata', 'America/New_York', 'America/Los_Angeles', 'Europe/London', 'Europe/Berlin', 'UTC'];
 
-export function createAutomationControls({ document, main, context, request, notify, escape, formatDate, preview }) {
+export function createAutomationControls({ document, main, context, request, notify, escape, formatDate, preview, recordingUrl, openRecording,upload }) {
   const dialog = document.createElement('dialog');
   dialog.className = 'automation-dialog';
   dialog.setAttribute('aria-labelledby', 'automation-dialog-title');
@@ -52,10 +52,20 @@ export function createAutomationControls({ document, main, context, request, not
       ${run.theme?`<p>内容主题：${esc(run.theme)}</p>`:''}${run.creative?`<details class="automation-draft-prompt"><summary>查看本次 AI 创意与提示词</summary><p>${esc(run.creative.summary||'')}</p><p>${esc(run.creative.prompt)}</p></details>`:''}
       ${run.reviewable && run.publishAt <= Date.now() ? '<p class="field-note">原发布时间已过，请在审核时选择新的时间。</p>' : ''}
       ${run.error ? `<p class="form-error automation-error">${esc(run.error)}</p>` : ''}
+      ${run.reviewNote?`<p class="field-note">审核意见 · ${esc(run.reviewNote)}</p>`:''}
       <div class="detail-actions">${run.generationId && run.videoStatus === 'completed' ? button('preview', '预览视频', run.id) : ''}
+      ${run.recording && recordingUrl ? `<a class="button" href="${esc(recordingUrl(run.recording))}" target="_blank" rel="noopener">预览成片</a>` : ''}
+      ${run.recordingBatchId && openRecording ? button('open-recording','查看录屏与选段',run.id) : ''}
+      ${run.status === 'needs_material' && run.recordingBatchId ? button('retry-recording','重试此账号排期',run.id) : ''}
+      ${run.productionKind&&(run.status==='needs_material'||run.reviewable||run.resubmittable||run.reopenable) ? button('replace-recording','选择其他成片',run.id) : ''}
+      ${run.productionKind&&(run.reviewable||run.resubmittable||run.reopenable)?button('change-destination','更换发布账号',run.id):''}
+      ${run.resubmittable ? button('resubmit','编辑并重新送审',run.id) : ''}
+      ${run.reopenable ? button('reopen','修改并重新审核',run.id) : ''}
+      ${run.retryable ? button('retryDistribution','重试此账号分发',run.id) : ''}
       ${run.reviewable ? button('review', '审核排期', run.id, 'primary') : ''}
       ${run.cancelable && !run.reviewable ? button('cancel', '取消本次任务', run.id) : ''}
-      ${run.publicationId ? `<a class="text-button" href="#tasks/${encodeURIComponent(run.publicationId)}">查看发布任务</a>` : ''}</div>
+      ${run.publicationId ? `<a class="text-button" href="#tasks/${encodeURIComponent(run.publicationId)}">查看发布任务</a>` : ''}
+      ${(run.previousPublications||[]).map((id,index)=>`<a class="text-button" href="#tasks/${encodeURIComponent(id)}">查看第 ${index+1} 次排期</a>`).join('')}</div>
     </article>`).join('') : '<p class="empty-note">生成、审核及发布进度会显示在这里。</p>';
     const view = rulesHTML + runsHTML;
     if (view !== displayed) { ruleList.innerHTML = rulesHTML; runList.innerHTML = runsHTML; displayed = view; }
@@ -176,17 +186,27 @@ export function createAutomationControls({ document, main, context, request, not
       <div class="dialog-actions"><button class="button primary" type="submit">确认${actionLabels[action]}</button></div></form>`);
   }
   function reviewRun(run) {
-    if (!run.reviewable) { notify('此执行记录当前无需审核。'); return; }
-    dialogData = { type: 'review', id: run.id, mode: context().mode };
-    show('审核视频与发布排期', `<form data-automation-form="review" class="automation-form">
+    if (!run.reviewable && !run.resubmittable&&!run.reopenable&&!run.retryable) { notify('此执行记录当前无需审核。'); return; }
+    const action=run.resubmittable?'resubmit':run.reopenable?'reopen':run.retryable?'retryDistribution':'approve';
+    const labels={resubmit:'重新送审',reopen:'修改并重新审核',retryDistribution:'重试此账号分发',approve:'审核视频与发布排期'};
+    dialogData = { type: 'review', id: run.id, mode: context().mode,publicationId:run.publicationId,coverFileId:run.coverFileId };
+    show(labels[action], `<form data-automation-form="review" class="automation-form">
       <h3>${esc(run.name)}</h3><p>${esc(accountName(run.accountId))} · 计划发布 ${esc(time(run.publishAt, run.zone))}（${esc(run.zone)}）</p>
       ${run.generationId && run.videoStatus === 'completed' ? `<div>${button('preview-review', '预览视频', run.generationId)}</div>` : ''}
-      ${fields('title','发布标题','text',run.title,'required maxlength="100"')}
-      <label>视频描述（可选）<textarea name="description" maxlength="1000" rows="2">${esc(run.description || '')}</textarea></label>
+      ${run.recording && recordingUrl ? `<video class="recording-preview" controls playsinline preload="metadata" src="${esc(recordingUrl(run.recording))}"></video>` : ''}
+      ${fields('title',run.platform&&run.platform!=='YouTube'?'发布文案':'发布标题','text',run.title,'required maxlength="100"')}
+      ${!run.platform||run.platform==='YouTube'?`<label>视频描述（可选）<textarea name="description" maxlength="1000" rows="2">${esc(run.description || '')}</textarea></label>`:''}
+      ${run.productionKind?`<label>话题（用空格分隔）<input name="topics" value="${esc((run.topics||[]).join(' '))}" maxlength="185"></label>
+        <label>封面<select name="coverMode">${option('inherit','沿用成片封面',run.coverMode)}${option('none','留空',run.coverMode)}${option('custom','自定义封面',run.coverMode)}</select></label>
+        ${run.coverUrl?`<img src="${esc(run.coverUrl)}" alt="当前封面" width="100">`:''}
+        ${upload?'<label>更换封面（JPG 或 PNG）<input name="coverUpload" type="file" accept="image/jpeg,image/png"></label><p class="field-note" data-cover-name></p>':''}
+        <label>审核意见或退回原因<textarea name="note" rows="2" maxlength="500"></textarea></label>
+        ${fields('editingMinutes','本次人工处理耗时（分钟，可选）','number','','min="0" max="1440" step="0.1"')}`:''}
       ${fields('planned',`改期（${esc(run.zone)}，可选）`,'datetime-local','')}
+      ${run.resubmittable && run.recordingBatchId ? '<label class="check-field"><input name="refreshMedia" type="checkbox">使用该录屏批次最新制作的版本</label>' : ''}
       <p class="field-note">通过审核后按排期发布。改期留空则沿用原时间，原时间已过时请选择新的未来时间。</p>
-      <div class="dialog-actions"><button class="button" type="submit" name="action" value="reject" formnovalidate>审核不通过</button>
-      <button class="button primary" type="submit" name="action" value="approve">通过并确认发布</button></div></form>`);
+      <div class="dialog-actions">${run.reviewable?'<button class="button" type="submit" name="action" value="reject" formnovalidate>退回</button>':''}
+        <button class="button primary" type="submit" name="action" value="${action}">${action==='approve'?'通过并确认发布':'确认'+labels[action]}</button></div></form>`);
   }
 
   function renderAgentCard(card, index, activeDraft) {
@@ -256,11 +276,42 @@ export function createAutomationControls({ document, main, context, request, not
     const run = dashboard.runs.find(item => item.id === id);
     if (action === 'preview' && run?.generationId) { await preview(run.generationId); return; }
     if (action === 'preview-review') { await preview(id); return; }
+    if(action==='change-destination'&&run){
+      const accounts=context().accounts.filter(item=>item.id!==run.accountId&&item.platform===run.platform&&context().mayPublish(item));
+      if(!accounts.length){notify('没有可选的同平台授权账号。');return;}
+      dialogData={type:'change-destination',id,mode:context().mode};
+      show('更换账号并重新审核',`<form class="automation-form"><p class="field-note">更换后的账号须有相同的市场、定位、受众和语言。系统将为新账号准备文案和待审核排期。</p>
+        <label>目标账号<select name="accountId" required>${option('','请选择授权账号','')}${accounts.map(item=>option(item.id,accountName(item.id),'')).join('')}</select></label>
+        ${fields('planned',`改期（${esc(run.zone)}，可选）`,'datetime-local','')}
+        <button type="submit" class="button primary">确认更换并送审</button></form>`);
+      return;
+    }
+    if (action === 'open-recording' && run?.recordingBatchId) {
+      try { await openRecording(run.projectId, run.recordingBatchId); } catch (error) { notify(error.message); }
+      return;
+    }
+    if (action === 'retry-recording' && run?.status === 'needs_material') {
+      try { await request('automation/review',{id,action:'retry'}); await refresh(); } catch (error) { notify(error.message); }
+      return;
+    }
+    if (action === 'replace-recording' && run) {
+      const mode=context().mode;
+      try{
+        const batches=await request(`projects/${run.projectId}/recordings`,undefined,mode);
+        if(context().mode!==mode)return;
+        const choices=batches.flatMap(batch=>batch.clips.flatMap(clip=>clip.history.filter(version=>version.review?.status==='approved')
+          .map(version=>option(JSON.stringify({batchId:batch.id,purpose:clip.purpose,revision:version.revision}),`${clip.title} · 第 ${version.revision} 版`,''))));
+        if(!choices.length){notify('该项目还没有通过质量审核的已有成片。');return;}
+        dialogData={type:'replace-recording',id:run.id,mode};
+        show('替换账号成片',`<form class="automation-form"><label>已审核成片<select name="recording" required>${option('','请选择成片','')}${choices.join('')}</select></label><button type="submit" class="button primary">确认替换并重新排期</button></form>`);
+      }catch(error){notify(error.message);}
+      return;
+    }
     control.disabled = true;
     try {
       if (action === 'edit') await inspect('edit', id);
       else if (Object.hasOwn(actionLabels, action)) await inspect('manage', id, action);
-      else if (action === 'review') await inspect('review', id);
+      else if (['review','resubmit','reopen','retryDistribution'].includes(action)) await inspect('review', id);
       else if (action === 'cancel') {
         dialogData = { type: 'review', id, mode: context().mode };
         show('取消本次任务', '<form data-automation-form="review" class="automation-form"><p>本次任务将停止后续安排。已提交的生成请求可能继续完成。</p><div class="dialog-actions"><button class="button primary" type="submit" name="action" value="cancel">确认取消</button></div></form>');
@@ -274,7 +325,23 @@ export function createAutomationControls({ document, main, context, request, not
     } catch (error) { notify(error.message); }
     finally { control.disabled = false; }
   });
-  dialog.addEventListener('change', event => { if (event.target.name === 'model') modelsHTML(event.target.form); if(event.target.name==='contentMode')setContentMode(event.target.form); });
+  dialog.addEventListener('change',async event=>{
+    const field=event.target;
+    if(field.name==='model')modelsHTML(field.form);
+    if(field.name==='contentMode')setContentMode(field.form);
+    if(field.name!=='coverUpload'||!field.files?.[0]||!upload||busy)return;
+    const file=field.files[0],error=dialog.querySelector('[data-automation-error]');
+    busy=true;
+    try{
+      if(file.size>10*1024*1024)throw Error('封面最多 10 MB。');
+      const result=await upload(file);
+      dialogData.coverFileId=result.id;
+      field.form.elements.coverMode.value='custom';
+      field.form.querySelector('[data-cover-name]').textContent=result.name;
+      error.hidden=true;
+    }catch(failure){error.hidden=false;error.textContent=failure.message;}
+    finally{busy=false;}
+  });
   dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
   dialog.addEventListener('submit', async event => {
     event.preventDefault();
@@ -287,9 +354,14 @@ export function createAutomationControls({ document, main, context, request, not
       const { model, prompt, ratio, resolution, duration, audio, maxCredits, ...rest } = values;
       body = { ...rest, id, revision, maxCredits: Number(maxCredits), video: { model, prompt, ratio, resolution, duration: Number(duration), audio: audio === 'on' } };
     } else if (type === 'manage') body = { id, revision, action };
+    else if (type === 'replace-recording') body={id,recording:JSON.parse(values.recording)};
+    else if (type === 'change-destination') body={id,accountId:values.accountId,planned:values.planned||null};
     else {
-      if (!['approve','reject','cancel'].includes(values.action)) return;
-      body = { id, action: values.action, title: values.title, description: values.description, planned: values.planned || null };
+      if (!['approve','reject','cancel','resubmit','reopen','retryDistribution'].includes(values.action)) return;
+      body = { id,publicationId:dialogData.publicationId,action: values.action, title: values.title, description: values.description, planned: values.planned || null,
+        note:values.note,editingMinutes:values.editingMinutes?Number(values.editingMinutes):undefined,
+        ...(values.coverMode?{coverMode:values.coverMode,coverFileId:dialogData.coverFileId,topics:(values.topics||'').split(/[、,，\s]+/u).filter(Boolean)}:{}),
+        ...(values.refreshMedia==='on'?{refreshMedia:true}:{}) };
     }
     busy = true;
     for (const item of dialog.querySelectorAll('button')) item.disabled = true;

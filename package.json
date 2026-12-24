@@ -1,6 +1,6 @@
 {
   "name": "biai-agent-workbench",
-  "version": "0.4.5",
+  "version": "0.4.7",
   "license": "Apache-2.0",
   "private": true,
   "type": "module",
@@ -14,9 +14,13 @@
   "dependencies": {
     "@tesseract.js-data/chi_sim": "^1.0.0",
     "ali-oss": "^6.23.0",
+    "htmlparser2": "^10.1.0",
+    "ipaddr.js": "^2.5.0",
     "opencc-js": "^1.4.2",
+    "pdfjs-dist": "~5.4.0",
     "pinyin-pro": "^3.29.5",
-    "tesseract.js": "^7.0.0"
+    "tesseract.js": "^7.0.0",
+    "yauzl": "^3.4.0"
   },
   "devDependencies": {
     "jsdom": "^26.1.0"

@@ -62,6 +62,29 @@ test('screen fields remain selectable time ranges and cannot become verbatim nar
   assert.match(result.automaticIssue, /表格设置演示/);
 });
 
+test('silent visual planning can select the opening screenshot without OCR and scripts the supplied frame ranges', () => {
+  const evidence = { duration: 36, speech: [], frameTimes: [0, 6, 12, 23, 32], visualChanges: [8, 18, 28],
+    screenText: [{ time: 12, text: 'Resolution selection and output size', confidence: 90 }] };
+  const goals = ['How to export an image'];
+  const input = draftInput(evidence, goals, true);
+  assert.deepEqual(input.candidates[0], { candidate: 1, start: 0, end: 3, text: '', source: 'frame', aligned: false, frameTime: 0 });
+  assert.deepEqual(input.candidates.map(candidate => candidate.frameTime), evidence.frameTimes);
+  const result = recommendRecordingDrafts(evidence, goals, true, { drafts: [{ goalIndex: 1, title: goals[0], format: '16:9',
+    shots: [{ candidate: 1, text: 'Open the document you want to export.' }, { candidate: 3, text: 'Choose the size for your output.' }] }] });
+  assert.deepEqual(result.drafts[0].shots.map(({ start, end }) => [start, end]), [[0, 3], [9.2, 17.5]]);
+  assert.equal(result.steps[0].label, '原片画面');
+  assert.deepEqual(recommendRecordingDrafts(evidence, goals, true).drafts, []);
+});
+
+test('English visual narration keeps complete sentences and never silently cuts an overlong opening', () => {
+  const evidence = { duration: 25, speech: [], screenText: [], frameTimes: [0, 6, 12, 20], visualChanges: [] };
+  const make = text => recommendRecordingDrafts(evidence, [], true, { drafts: [{ title: 'Check the setup', format: '16:9',
+    shots: [{ candidate: 1, text }, { candidate: 2, text: 'Check the new settings.' }] }] });
+  const complete = 'Open the saved project. This second sentence adds too much text for this brief shot to be displayed as one caption.';
+  assert.equal(make(complete).drafts[0].shots[0].text, 'Open the saved project.');
+  assert.deepEqual(make('Start by reviewing the details of the selected project and locating the menu on the left before you continue').drafts, []);
+});
+
 test('a partial planner answer keeps its saved purpose and supported missing purposes fill from local speech', () => {
   const sections = ['新建预算表并填写項目資料。', '导入工作记录并核对列名。', '在设置里调整筛选範圍。',
     '选择付款帳號并检查审批结果。', '检查是否通过人工審核。', '确认保存并查看生成的图表。'];
@@ -89,4 +112,19 @@ test('local speech corrects a unique homophone only from a requested term', () =
   const checked = draftInput({ ...evidence, speech: [{ ...evidence.speech[0], text: '逐条核对编辑并保存设置。' }] },
     ['单条和总积分、启用前核对'], true);
   assert.match(checked.candidates[0].text, /逐条核对编辑/);
+});
+
+test('different requested uses do not silently receive the same full-length cut', () => {
+  const speech = ['新建项目并填写产品资料。', '加入图片和参考素材。', '进入推广计划设置目标。',
+    '选择多个账号并核对账号信息。', '给多个账号批量配置发布时间。', '保存排期并核对发布记录。'].map((text, i) => ({ start: 2 + i * 9, end: 8 + i * 9, text }));
+  const evidence = { duration: 57, speech, screenText: [], visualChanges: [] };
+  const goals = ['完整操作教程', '多账号统一排期 | 选择多个账号、批量配置发布时间'];
+  const result = recommendRecordingDrafts(evidence, goals, true);
+  assert.deepEqual(result.drafts.map(draft => draft.title), ['完整操作教程', '多账号统一排期']);
+  assert.ok(result.drafts[1].shots[0].start >= 24);
+  const repeated = recommendRecordingDrafts(evidence, ['用途甲', '用途乙'], true, { drafts: [1, 2].map(goalIndex => ({
+    goalIndex, title: '备选成片', format: '16:9', shots: [1, 2, 3, 4, 5, 6].map(candidate => ({ candidate, text: speech[candidate - 1].text }))
+  })) });
+  assert.equal(repeated.drafts.length, 1);
+  assert.match(repeated.automaticIssue, /用途乙/);
 });

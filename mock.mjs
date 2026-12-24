@@ -8,7 +8,9 @@ export const accounts = [
   } },
   { id: '102', platform: 'YouTube', name: '品牌视频频道', alias: 'Brand Studio', country: '美国', authStatus: 20, authorization: '已授权', expiry: '2028-03-20', followersCount: 3600 },
   { id: '103', platform: 'Instagram', name: '品牌生活馆', alias: 'Brand Life', country: '英国', authStatus: 40, authorization: '授权异常', expiry: null },
-  { id: '104', platform: 'Facebook', name: '品牌活动页', alias: 'Brand Events', country: '德国', authStatus: 20, authorization: '已授权', expiry: '2028-05-10', followersCount: 0 }
+  { id: '104', platform: 'Facebook', name: '品牌活动页', alias: 'Brand Events', country: '德国', authStatus: 20, authorization: '已授权', expiry: '2028-05-10', followersCount: 0 },
+  { id: '105', platform: 'TikTok', name: '品牌教程号', alias: 'Brand Tutorials', country: '美国', authStatus: 20, authorization: '已授权', expiry: '2028-05-10', followersCount: 0 },
+  { id: '106', platform: 'Instagram', name: '品牌功能速览', alias: 'Brand Demos', country: '美国', authStatus: 20, authorization: '已授权', expiry: '2028-05-10', followersCount: 0 }
 ];
 
 const sampleWorks = [

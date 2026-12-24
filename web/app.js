@@ -46,7 +46,7 @@ const icons = {
 const icon = (name, size = 19) => `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round">${icons[name]}</svg>`;
 const appPath = new URL('.', import.meta.url).pathname;
 const conversationKey = appPath === '/' ? 'biai' : `biai:${appPath}`;
-const pages = { agent: '智能助手', accounts: '社媒账号', projects: '项目管理', campaigns: '推广计划', automation: '自动化任务', tasks: '发布任务', settings: '连接设置' };
+const pages = { agent: '智能助手', accounts: '社媒账号', projects: '项目管理', campaigns: '推广计划', creation: '内容制作', automation: '自动化任务', tasks: '发布任务', settings: '连接设置' };
 const main = document.querySelector('#main');
 const navigation = document.querySelector('#navigation');
 const shell = main.closest('.shell');
@@ -63,7 +63,7 @@ const zoneLabels = {
 };
 const pubStatuses = {
   queued: ['等待发布', 'purple'], scheduled: ['已排期', 'purple'], publishing: ['发布中', 'blue'],
-  awaiting_review: ['待审核', 'orange'], rejected: ['审核未通过', 'red'],
+  awaiting_review: ['待审核', 'orange'], rejected: ['审核未通过', 'red'],superseded:['已由新版排期替换','gray'],
   completed: ['发布完成', 'green'], expired: ['素材已过期', 'red'], missed: ['已错过', 'red'], canceled: ['已取消', 'gray'],
   submitting: ['正在发送', 'blue'], queued_upstream: ['平台处理中', 'blue'], failed: ['发布失败', 'red'], unknown: ['状态待确认', 'orange']
 };
@@ -81,6 +81,9 @@ let socialReadVersion = 0;
 const modeSelect = document.querySelector('#run-mode');
 const automationControls = createAutomationControls({ document, main, request, notify, escape: esc, formatDate: dateFormat,
   context: () => ({ page: state.page, mode: state.mode, accounts: state.accounts, models: state.models, zone: defaultZone(), chat: state.chat, mayPublish }),
+  upload:uploadProjectFile,
+  recordingUrl: reference => recordingMediaUrl(reference, 'video'),
+  openRecording: (projectId, batchId) => contentControls.openRecording(projectId, batchId),
   preview: async id => {
     const mode = state.mode;
     try {
@@ -94,13 +97,16 @@ const automationControls = createAutomationControls({ document, main, request, n
     } catch (error) { notify(error.message); }
   }
 });
-const contentControls=createContentControls({document,main,request,notify,escape:esc,formatDate:dateFormat,appPath,
+const contentControls=createContentControls({document,main,request,notify,escape:esc,formatDate:dateFormat,appPath,preparePublication: draftRecordingPublication,
   context:()=>({page:state.page,mode:state.mode,accounts:state.accounts.map(account=>({...account,tags:accountTagControls.tagsFor(account)})),models:state.models,zone:defaultZone(),mayPublish}),
-  upload:async file=>{
-    if(!file.size||file.size>100*1024*1024)throw Error('请选择非空且不超过 100 MB 的文件。');
-    const response=await fetch(`${appPath}api/files`,{method:'POST',headers:{'Content-Type':'application/octet-stream','X-File-Name':encodeURIComponent(file.name)},body:file});
+  upload:uploadProjectFile});
+async function uploadProjectFile(file,kind){
+    const max=kind==='document'?12:100;
+    if(!file.size||file.size>max*1024*1024)throw Error('请选择非空且不超过 '+max+' MB 的文件。');
+    const endpoint=kind==='document'?'projects/documents':'files';
+    const response=await fetch(appPath+'api/'+endpoint,{method:'POST',headers:{'Content-Type':'application/octet-stream','X-File-Name':encodeURIComponent(file.name)},body:file});
     if(response.status===401)return loginRequired();const result=await response.json();if(!response.ok)throw Error(result.error||'素材上传失败。');return result;
-  }});
+}
 const accountTagControls = createAccountTagControls({ document, request, notify, getMode: () => state.mode, getAccounts: () => state.accounts,
   changed: ({ reset = false, clearSearch = false, metadata = false } = {}) => {
     if (clearSearch) { state.accountSearch = ''; const search = document.querySelector('#account-search'); if (search) search.value = ''; }
@@ -348,12 +354,13 @@ function navigate() {
     return;
   }
   if (state.page === 'automation') { automationControls.render(hash[1], hash[2]); return; }
+  if (state.page === 'creation') { void contentControls.renderCreation(); return; }
   if (['projects','campaigns'].includes(state.page)) { contentControls.render(state.page,hash[1]); return; }
   ({ agent: renderAgent, accounts: renderAccounts, tasks: renderTasks, settings: renderSettings })[state.page]();
 }
 
 function renderNavigation() {
-  const navLink = (key, label) => `<a href="#${key}" title="${pages[key]}"${key === state.page ? ' aria-current="page"' : ''}>${icon(key === 'agent' ? 'sparkle' : key)}<span>${label}</span></a>`;
+  const navLink = (key, label) => `<a href="#${key}" title="${pages[key]}"${key === state.page ? ' aria-current="page"' : ''}>${icon(key === 'agent' ? 'sparkle' : key === 'creation' ? 'video' : key)}<span>${label}</span></a>`;
   navigation.innerHTML = Object.entries(pages).map(([key, label]) => navLink(key, label)).join('');
   breadcrumb.textContent = pages[state.page];
   shell.dataset.page = state.page;
@@ -406,7 +413,7 @@ sidebarToggle.addEventListener('click', () => setSidebar(!shell.classList.contai
 mobileNavigation.hidden = false;
 mobileNavigation.addEventListener('click', event => {
   if (!event.target.closest('#open-more')) return;
-  const options = ['campaigns', 'automation', 'settings'];
+  const options = ['campaigns', 'creation', 'automation', 'settings'];
   openMobileSheet('更多功能', `${options.map(key => `<a href="#${key}">${icon(key)}${pages[key]}${icon('chevron',16)}</a>`).join('')}<a href="${appPath}tutorial.html" target="_blank" rel="noopener">${icon('info')}使用教程${icon('diagonal',16)}</a><button type="button" data-mobile-mode>${icon('refresh')}切换到${state.mode === 'mock' ? '真实模式' : '模拟模式'}</button><a href="https://www.biaibiai.com/" target="_blank" rel="noreferrer">${icon('link')}访问 Smart BIAI${icon('diagonal',16)}</a>${state.access?.required ? '<button type="button" data-mobile-logout>退出登录</button>' : ''}`);
 });
 moreDialog.addEventListener('click', event => {
@@ -629,6 +636,14 @@ function renderChat() {
       return assistant(`<p>${esc(entry.text)}</p>${automationControls.renderAgentCard(entry.automation, state.chat.indexOf(entry), latestAutomation === entry)}`);
     }
     if(entry.operations){const active=latestContent[entry.operations.entity]===entry;if(!active&&['draft','action'].includes(entry.operations.kind))return '';return assistant(`<p>${esc(entry.text)}</p>${contentControls.renderAgentCard(entry.operations,state.chat.indexOf(entry),active)}`);}
+    if (entry.recordingCard) {
+      const card = entry.recordingCard;
+      const open = (id, title) => `<button class="button quiet" data-action="open-recording-agent" data-project="${esc(card.projectId)}" data-id="${esc(id)}">${esc(title)}</button>`;
+      if (card.kind === 'list') return assistant(`<p>${esc(entry.text)}</p><div class="detail-actions">${card.batches.map(batch => open(batch.id, batch.fileName)).join('')}</div>`);
+      if (state.chat.findLast(item => item.recordingCard?.kind === 'draft') !== entry) return '';
+      const detail = [card.projectName, card.fileName, { auto: '跟随原片', 'zh-CN': '简体中文', en: '英语' }[card.language], card.goals].filter(Boolean).join(' · ');
+      return assistant(`<p>${esc(entry.text)}</p><p class="field-note">${esc(detail)}</p>${card.confirmed ? open(card.id, '查看录屏分析') : card.ready ? `<button class="button primary" data-action="confirm-recording-agent" data-id="${esc(card.id)}">确认分析录屏</button>` : ''}`);
+    }
     if (entry.type === 'generation') return assistant(renderGenerationDraft(state.drafts.get(entry.id)));
     if (entry.type === 'result') return assistant(resultCard(entry.id, entry.intent));
     if (entry.type === 'image-generation') return assistant(renderImageDraft(state.drafts.get(entry.id)));
@@ -791,13 +806,14 @@ function renderPublicationDraft(draft) {
   const video = findVideo(draft.generationId);
   const account = findAccount(draft.accountId);
   const live = state.mode === 'live';
+  const cover = draft.recording ? draft.recordingCover ? recordingMediaUrl(draft.recording, 'cover') : '' : video?.coverUrl;
   return `<form class="inner-card publish-form" data-id="${draft.id}" data-form="publication">
     <div class="card-header"><span class="card-icon">${icon('tasks')}</span><div><h3>发布确认</h3><p>检查发布账号、标题和时间。</p></div>${badge(live ? '将发布到所选账号' : '待确认', live ? 'orange' : 'purple')}</div>
-    <div class="draft-media">${thumbnail(video?.coverUrl)}<span><strong>已选生成视频</strong><small>视频可用至 ${dateFormat(video?.expiresAt, draft.zone)}</small></span></div>
+    <div class="draft-media">${thumbnail(cover)}<span><strong>${draft.recording ? '已审核的录屏成片' : '已选生成视频'}</strong><small>${draft.recording ? `第 ${draft.recording.revision} 版` : `视频可用至 ${dateFormat(video?.expiresAt, draft.zone)}`}</small></span></div>
     <label>目标账号<select name="accountId" required><option value="">请选择目标账号</option>${state.accounts.filter(mayPublish).map(item => `<option value="${item.id}"${selected(item.id, draft.accountId)}>${esc(item.platform)} · ${esc(item.name)} · ${esc(accountCountry(item).label)}${accountTagControls.tagsFor(item).length ? ' · ' + esc(accountTagControls.tagsFor(item).map(tag => tag.name).join(' / ')) : ''}</option>`).join('')}</select></label>
-    <label><span class="field-heading">发布标题 <button class="text-button" type="button" data-action="fill-title">AI 补齐</button></span><input name="title" maxlength="100" required placeholder="输入发布标题" value="${esc(draft.title)}"></label>
+    <label><span class="field-heading">发布标题 ${draft.recording ? '' : '<button class="text-button" type="button" data-action="fill-title">AI 补齐</button>'}</span><input name="title" maxlength="100" required placeholder="输入发布标题" value="${esc(draft.title)}"></label>
     <label data-description${account?.platform === 'YouTube' ? '' : ' hidden'}>视频描述<textarea name="description" rows="2" maxlength="1000" placeholder="可选">${esc(draft.description)}</textarea></label>
-    <p class="field-note">封面 · ${video?.coverUrl ? '使用生成服务返回的封面' : '自动使用生成封面，无封面时留空'}</p>
+    <p class="field-note">封面 · ${cover ? (draft.recording ? '使用该版本成片的封面' : '使用生成服务返回的封面') : '无封面时留空'}</p>
     <label class="check-field"><input type="checkbox" name="ai"${draft.ai ? ' checked' : ''}> AI 生成内容</label>
     <fieldset class="mode" aria-label="发布方式"><label><input type="radio" name="mode" value="now"${draft.mode === 'now' ? ' checked' : ''}> 立即发布</label><label><input type="radio" name="mode" value="scheduled"${draft.mode === 'scheduled' ? ' checked' : ''}> 定时发布</label></fieldset>
     <div class="fields schedule-fields" data-schedule${draft.mode === 'scheduled' ? '' : ' hidden'}><label>预约时间<input type="datetime-local" name="planned" value="${esc(draft.planned)}"></label><label>时区<select name="zone">${zoneOptions(draft.zone)}</select></label></div>
@@ -909,7 +925,7 @@ function updateAccounts({ reset = false } = {}) {
   state.worksAccountId = state.accountId;
   const detail = document.querySelector('#account-detail');
   if (!account) { detail.innerHTML = routeId ? empty('暂无账号资料', '返回列表后可以重新选择账号。') : empty('选择社媒账号', '点击左侧账号查看资料和作品。'); return; }
-  detail.innerHTML = `<div class="account-overview"><div class="account-summary">${accountAvatar(account)}<div class="account-summary-text"><div class="account-summary-name"><h2>${esc(account.name)}</h2>${badge(account.authorization, account.authorization === '已授权' ? 'green' : 'orange')}</div><p>${[account.alias, account.platform, accountCountry(account).label].filter(Boolean).map(esc).join(' · ')}</p></div><button type="button" class="button account-profile-action" data-action="account-profile">账号资料 ${icon('diagonal',15)}</button></div>
+  detail.innerHTML = `<div class="account-overview"><div class="account-summary">${accountAvatar(account)}<div class="account-summary-text"><div class="account-summary-name"><h2>${esc(account.name)}</h2>${badge(account.authorization, account.authorization === '已授权' ? 'green' : 'orange')}</div><p>${[account.alias, account.platform, accountCountry(account).label].filter(Boolean).map(esc).join(' · ')}</p></div><button type="button" class="button account-profile-action" data-action="account-profile">账号资料 ${icon('diagonal',15)}</button><button type="button" class="button" data-content-action="positioning" data-id="${esc(account.id)}">运营定位</button></div>
     <div class="account-overview-meta"><span class="account-follower-count">粉丝 <strong>${formatMetric(account.followersCount)}</strong></span><div class="account-tags-summary">${accountTagControls.detailHTML(account, { showProperties: false })}</div></div></div>
     <div class="account-work-toolbar"><div class="account-work-tabs" role="group" aria-label="作品来源"><button type="button" class="button" data-action="account-work-tab" data-tab="history" aria-pressed="${state.workTab === 'history'}">历史作品</button><button type="button" class="button" data-action="account-work-tab" data-tab="local" aria-pressed="${state.workTab === 'local'}">本工作台发布</button></div><button id="sync-works" type="button" class="text-button" data-action="sync-works"${state.workTab === 'history' ? '' : ' hidden'}>同步作品</button></div>
     <p id="account-work-status" class="field-note account-work-status" aria-live="polite"></p>
@@ -1199,14 +1215,15 @@ function renderTaskDetail(item) {
     ['创建发布任务', item.created],
     [item.planned ? '预约时间' : '等等待发布', item.planned],
     ...(item.submitted ? [[item.mode === 'live' ? '已发送给 Smart BIAI' : '模拟发布已开始', item.submitted]] : []),
-    ...(['completed', 'missed', 'expired', 'canceled', 'failed', 'rejected'].includes(item.status) ? [[pubStatuses[item.status][0], item.updated]] : [])
+    ...(['completed', 'missed', 'expired', 'canceled', 'failed', 'rejected','superseded'].includes(item.status) ? [[pubStatuses[item.status][0], item.updated]] : [])
   ];
   return `<div class="detail-title"><h2>任务详情</h2><button class="icon-button" data-action="close-task" aria-label="关闭任务详情">${icon('close', 19)}</button></div>
     <div class="task-work detail-work">${thumbnail(item.coverUrl || video?.coverUrl)}<strong>${esc(item.title)}</strong></div>
     <dl class="details"><div><dt>目标账号</dt><dd>${esc(account?.platform)} · ${esc(account?.name ?? item.accountId)}</dd></div><div><dt>状态</dt><dd>${publicationBadge(item.status)}</dd></div><div><dt>发布时间</dt><dd>${item.planned ? `${dateFormat(item.planned, item.zone)} · ${esc(zoneLabels[item.zone] || item.zone)}` : '立即发布'}</dd></div><div><dt>更新时间</dt><dd>${dateFormat(item.updated, item.zone)}</dd></div>${item.sourceTaskId ? `<div><dt>Smart BIAI 任务编号</dt><dd class="break">${esc(item.sourceTaskId)}</dd></div>` : ''}${item.materialId ? `<div><dt>视频编号</dt><dd class="break">${esc(item.materialId)}</dd></div>` : ''}</dl>
     ${item.error ? `<p class="form-error">${esc(item.error)}</p>` : ''}
+    ${item.reviewNote?`<p class="field-note">审核意见 · ${esc(item.reviewNote)}</p>`:''}
     <h3 class="timeline-title">进度记录</h3><ol class="timeline">${events.map(([label, time]) => `<li><strong>${label}</strong><small>${time ? dateFormat(time, item.zone) : '待处理'}</small></li>`).join('')}</ol>
-    <div class="detail-actions">${video?.url ? `<a class="text-button" href="${esc(video.url)}" target="_blank" rel="noreferrer">打开源视频 ↗</a>` : ''}
+    <div class="detail-actions">${item.recording ? `<a class="text-button" href="${esc(recordingMediaUrl(item.recording, 'video'))}" target="_blank" rel="noreferrer">查看已确认的成片 ↗</a>` : video?.url ? `<a class="text-button" href="${esc(video.url)}" target="_blank" rel="noreferrer">打开源视频 ↗</a>` : ''}
     ${item.status === 'awaiting_review' && item.automationRunId ? `<button type="button" class="button primary" data-automation-action="review" data-id="${esc(item.automationRunId)}">审核排期</button>` : ''}
     ${['scheduled', 'awaiting_review'].includes(item.status) ? `<button class="button danger" data-action="cancel" data-id="${esc(item.id)}">取消排期</button>` : ''}</div>`;
 }
@@ -1454,6 +1471,22 @@ function draftPublication(id, intent) {
   renderChat();
 }
 
+function recordingMediaUrl(recording, type) {
+  return `${appPath}api/recordings/${encodeURIComponent(recording.batchId)}/${encodeURIComponent(recording.purpose)}/${type}?mode=${encodeURIComponent(state.mode)}&v=${recording.revision}`;
+}
+
+function draftRecordingPublication(recording, result) {
+  if (state.mode === 'live' && !state.accounts.some(mayPublish)) { notify(state.issues.social || '当前没有可用的目标账号。'); return false; }
+  const id = crypto.randomUUID();
+  state.drafts.set(id, { id, recording, recordingCover: result.exports?.includes('cover') ?? false,
+    title: result.title, description: [result.description, result.cta].filter(Boolean).join('\n\n'),
+    ai: Boolean(result.voiced), mode: 'now', zone: defaultZone(), planned: '', accountId: '' });
+  state.chat.push({ type: 'publication', id });
+  saveChat();
+  location.hash = '#agent';
+  renderChat();
+}
+
 function upsert(list, entry) {
   const index = list.findIndex(item => item.id === entry.id);
   if (index === -1) list.unshift(entry);
@@ -1578,7 +1611,7 @@ async function submitForm(form, clearSecret = false) {
     } else if (kind === 'publication') {
       const zone = values.zone;
       const planned = values.mode === 'scheduled' ? toTimestamp(values.planned, zone) : null;
-      const task = await request('publications', { ...values, id: draft.id, generationId: draft.generationId, zone, planned, ai: Boolean(values.ai) });
+      const task = await request('publications', { ...values, id: draft.id, generationId: draft.generationId, recording: draft.recording, zone, planned, ai: Boolean(values.ai) });
       upsert(state.publications, task);
       const index = state.chat.findIndex(entry => entry.id === draft.id && entry.type === 'publication');
       if (index >= 0) state.chat[index] = { id: task.id, type: 'confirmed' };
@@ -1753,6 +1786,22 @@ main.addEventListener('click', async event => {
   const { action, id } = control.dataset;
   switch (action) {
     case 'content-confirm': void confirmContentDraft(Number(id),control); break;
+    case 'open-recording-agent': void contentControls.openRecording(control.dataset.project, id).catch(error => notify(error.message)); break;
+    case 'confirm-recording-agent': {
+      const conversationId = state.conversation?.id;
+      const mode = state.mode;
+      if (!conversationId || state.intentBusy || control.disabled) break;
+      control.disabled = true;
+      try {
+        const batch = await request('recordings/from-conversation', { conversationId, id }, mode);
+        if (state.conversation?.id !== conversationId || state.mode !== mode) break;
+        const entry = state.chat.find(item => item.recordingCard?.id === id);
+        if (entry) { entry.recordingCard.confirmed = true; saveChat(); renderChat(); }
+        await contentControls.openRecording(batch.projectId, batch.id);
+      } catch (error) { notify(error.message); }
+      finally { control.disabled = false; }
+      break;
+    }
     case 'automation-confirm-draft': void confirmAutomationDraft(Number(id), control); break;
     case 'agent-adjust': void sendMessage('调整这条创作的参数',{command:{tool:'prepare_generation',arguments:{kind:control.dataset.kind,source:{kind:control.dataset.kind,id},changes:{}}}}); break;
     case 'agent-show': void sendMessage('查看这条记录',{command:{tool:'get_task',arguments:{target:{kind:control.dataset.kind,id},refresh:true,show:true}}}); break;

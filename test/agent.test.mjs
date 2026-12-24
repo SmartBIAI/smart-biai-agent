@@ -29,6 +29,29 @@ function harness() {
     run:()=>runConversationAgent({conversation,message:conversation.chat.at(-1).text,mode:'live',now,zone:'UTC'},dependencies)};
 }
 
+test('the Agent prepares recording analysis from an existing attachment without rendering or creating a batch', async () => {
+  const h = harness();
+  const file = { id: randomUUID(), type: 'video', name: 'walkthrough.mp4', size: 1234 };
+  const projectId = randomUUID();
+  h.conversation.chat[0].files.push(file);
+  h.fileMap.set(file.id, file);
+  h.dependencies.recordings = async (tool, args, prior, attachment) => {
+    assert.equal(tool, 'prepare_recording');
+    assert.equal(args.language, 'en');
+    assert.equal(args.projectId, projectId);
+    assert.equal(prior, undefined);
+    assert.equal(attachment.id, file.id);
+    return { text: '请确认分析。', card: { kind: 'draft', id: randomUUID(), projectId, fileId: attachment.id, ready: true } };
+  };
+  h.setSteps([{ calls: [call('prepare_recording', { projectId, fileId: file.id, language: 'en' })] }]);
+  const result = await h.run();
+  assert.ok(result.chat.some(entry => entry.recordingCard?.fileId === file.id));
+  assert.equal(result.observations[0].result.requiresConfirmation, true);
+  assert.deepEqual(result.updates.generations, []);
+  assert.deepEqual(result.updates.publications, []);
+  assert.deepEqual(h.quotes, []);
+});
+
 test('a failed image can branch to another model while retaining prompt, count and original attachment IDs',async()=>{
   const h=harness(),before=structuredClone(h.source);
   h.setSteps([{calls:[call('get_task',{target:{kind:'image',id:h.source.id},refresh:true})]},

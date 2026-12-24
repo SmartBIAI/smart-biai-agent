@@ -58,7 +58,10 @@ function signature(key, path, expires) {
 }
 
 export function signedLocalMedia(file, origin, directory, basePath = '') {
-  const path = basePath + mediaPath(file);
+  return signedMediaPath(basePath + mediaPath(file), origin, directory);
+}
+
+export function signedMediaPath(path, origin, directory) {
   const expires = Math.floor(Date.now() / 1000) + ttlSeconds;
   const sig = signature(signingKey(directory, true), path, expires);
   return `${origin}${path}?expires=${expires}&sig=${sig}`;

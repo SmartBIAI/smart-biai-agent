@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { parseEnv } from 'node:util';
 import { accounts, generationResult, interpret, models, imageModels, mockAccountWorks } from './mock.mjs';
-import { socialClient, understand, videoClient, imageClient, planAgent, suggestContentPlan, composeContent, planRecording, planRecordingDrafts } from './integrations.mjs';
+import { socialClient, understand, videoClient, imageClient, planAgent, suggestContentPlan, composeContent, composeCampaignCopy, summarizeProjectSources, planRecording, planRecordingDrafts } from './integrations.mjs';
 import { runConversationAgent, agentProtocol } from './agent.mjs';
 import { mockAgentPlanner } from './agent-mock.mjs';
 import { videoParameters, validateVideoReferences, mockVideoCredits } from './generation-models.js';
@@ -21,12 +21,16 @@ import { createSocialData } from './social-data.mjs';
 import { createAutomation, wallTime } from './automation.mjs';
 import { automationDraftChanges, collectAutomationDraft } from './automation-draft.mjs';
 import { createContentOperations } from './content-operations.mjs';
+import { distributionFields, platformCopy } from './campaign-production.mjs';
+import { createCampaignUsage } from './campaign-usage.mjs';
+import { createProjectIntake, projectTemplates } from './project-intake.mjs';
+import { projectDocumentLimit, projectDocumentTypes } from './project-sources.mjs';
 import { createRecordingJobs } from './recording-jobs.mjs';
 import { createVoiceCatalog, validSpeaker } from './voice-catalog.mjs';
-import { doubaoNarration } from './doubao-tts.mjs';
+import { doubaoNarration, recordingVoiceStyle } from './doubao-tts.mjs';
 import { analyzeRecording, planRecordingLocally, planDraftsLocally, recordingDraftInstructions } from './recording-analysis.mjs';
 import { validateAccountFilters } from './web/account-properties.js';
-import { httpsOrigin, mediaTypes, normalizeOssRegion, ossEndpoint, ossReferenceLinks, signedLocalMedia, storagePrefix, verifyLocalMedia } from './media-storage.mjs';
+import { httpsOrigin, mediaTypes, normalizeOssRegion, ossEndpoint, ossReferenceLinks, signedLocalMedia, signedMediaPath, storagePrefix, verifyLocalMedia } from './media-storage.mjs';
 
 const access = webAccess(process.env);
 const appVersion = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
@@ -35,6 +39,7 @@ const filesDirectory = resolve(directory, 'uploads');
 mkdirSync(directory, { recursive: true });
 const database = new DatabaseSync(resolve(directory, 'workbench.sqlite'));
 const sessions = createWebSessions(database, access);
+const operator=()=>access.requireAuth?access.username:'本地工作台';
 database.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
@@ -43,7 +48,7 @@ database.exec(`
     source_id TEXT, url TEXT, cover TEXT, expires INTEGER
   );
   CREATE TABLE IF NOT EXISTS publication (
-    id TEXT PRIMARY KEY, generation_id TEXT NOT NULL REFERENCES generation(id), account TEXT NOT NULL,
+    id TEXT PRIMARY KEY, generation_id TEXT REFERENCES generation(id), account TEXT NOT NULL,
     title TEXT NOT NULL, description TEXT NOT NULL, cover TEXT, ai INTEGER NOT NULL,
     planned INTEGER, zone TEXT NOT NULL, status TEXT NOT NULL, created INTEGER NOT NULL,
     submitted INTEGER, updated INTEGER NOT NULL, source_id TEXT, material_id TEXT
@@ -57,6 +62,9 @@ database.exec(`
   CREATE TABLE IF NOT EXISTS uploaded_file (id TEXT PRIMARY KEY, name TEXT NOT NULL, size INTEGER NOT NULL);
 `);
 migrateLive(database);
+const campaignUsage=createCampaignUsage(database,{rates:()=>{
+  try{return JSON.parse(process.env.BIAI_CAMPAIGN_COST_RATES||'{}');}catch{return {};}
+}});
 database.exec(`CREATE TABLE IF NOT EXISTS agent_turn (
   id TEXT PRIMARY KEY, mode TEXT NOT NULL, conversation_id TEXT NOT NULL,
   fingerprint TEXT NOT NULL, data TEXT NOT NULL, created INTEGER NOT NULL
@@ -68,6 +76,9 @@ CREATE TABLE IF NOT EXISTS agent_lineage (
 );`);
 if (!database.prepare('PRAGMA table_info(uploaded_file)').all().some(column => column.name === 'folder')) {
   database.exec('ALTER TABLE uploaded_file ADD COLUMN folder TEXT');
+}
+for (const table of ['uploaded_file','generation','publication']) if (!database.prepare(`PRAGMA table_info(${table})`).all().some(column=>column.name==='workspace_id')) {
+  database.exec(`ALTER TABLE ${table} ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default'`);
 }
 
 const getGeneration = database.prepare('SELECT * FROM generation WHERE id = ?');
@@ -129,19 +140,26 @@ function advanceJobs(now = Date.now()) {
 
   database.prepare("UPDATE publication SET status = 'missed', updated = ? WHERE status = 'scheduled' AND payload IS NULL AND planned < ?")
     .run(now, now - lateWindow);
-  const due = database.prepare(`SELECT p.id, p.generation_id, g.expires FROM publication p JOIN generation g ON p.generation_id = g.id
+  const due = database.prepare(`SELECT p.id, p.generation_id, p.recording_source, g.expires FROM publication p LEFT JOIN generation g ON p.generation_id = g.id
     WHERE p.mode = 'mock' AND (p.status = 'queued' OR (p.status = 'scheduled' AND p.planned <= ?))`).all(now);
   for (const row of due) {
-    if (row.expires <= now) {
+    if (row.recording_source) {
+      try { checkPublicationRecording('mock', JSON.parse(row.recording_source)); }
+      catch (error) {
+        database.prepare("UPDATE publication SET status='failed', error=?, updated=? WHERE id=?").run(error.message, now, row.id);
+        continue;
+      }
+    } else if (row.expires <= now) {
       database.prepare("UPDATE publication SET status = 'expired', updated = ? WHERE id = ? AND status IN ('queued', 'scheduled')").run(now, row.id);
       continue;
     }
     database.prepare(`UPDATE publication SET status = 'publishing', submitted = ?, updated = ?, source_id = ?, material_id = ?
       WHERE id = ? AND status IN ('queued', 'scheduled')`)
-      .run(now, now, `mock-pub-${row.id}`, `mock-video-${row.generation_id}`, row.id);
+      .run(now, now, `mock-pub-${row.id}`, `mock-video-${row.generation_id || row.id}`, row.id);
   }
-  database.prepare("UPDATE publication SET status = 'completed', updated = ? WHERE mode = 'mock' AND status = 'publishing' AND submitted <= ?")
-    .run(now, now - publishDelay);
+  const published=database.prepare("UPDATE publication SET status = 'completed', updated = ? WHERE mode = 'mock' AND status = 'publishing' AND submitted <= ? RETURNING id")
+    .all(now, now - publishDelay);
+  for(const {id} of published)campaignUsage.publicationResult('mock',id,'completed');
 }
 
 function fail(status, message) {
@@ -176,20 +194,22 @@ function validId(id) {
 
 const uploadLimit = 100 * 1024 * 1024;
 
-async function uploadFile(request) {
+async function uploadFile(request, projectDocument = false) {
   if (request.headers['content-type'] !== 'application/octet-stream') fail(415, '无法读取这个文件，请重新选择。');
   const length = Number(request.headers['content-length']);
   if (!Number.isSafeInteger(length) || length <= 0) fail(400, '请选择非空文件。');
-  if (length > uploadLimit) fail(413, '单个文件最多 100 MB。');
+  if (length > (projectDocument ? projectDocumentLimit : uploadLimit)) fail(413, projectDocument ? '单份项目文档最多 12 MB。' : '单个文件最多 100 MB。');
   let name;
   try {
     name = decodeURIComponent(request.headers['x-file-name'] || '').split(/[\\/]/).at(-1).replace(/[\u0000-\u001f\u007f]/g, '').trim();
   } catch { fail(400, '文件名无法读取。'); }
-  if (!name || name.length > 255 || !Object.hasOwn(mediaTypes, extname(name).toLowerCase())) {
-    fail(400, '请选择 JPG、PNG、WebP、MP4、MOV、MP3 或 WAV 文件。');
+  const extension=extname(name).toLowerCase();
+  const allowed=projectDocument?projectDocumentTypes.has(extension):Object.hasOwn(mediaTypes,extension);
+  if (!name || name.length > 255 || !allowed) {
+    fail(400,projectDocument?'请选择 Word（.docx）、PDF、Markdown 或 TXT 文件。':'请选择 JPG、PNG、WebP、MP4、MOV、MP3 或 WAV 文件。');
   }
-  const settings = storageConfiguration();
-  const folder = settings.provider === 'local' ? settings.localDirectory : filesDirectory;
+  const settings = projectDocument?null:storageConfiguration();
+  const folder = projectDocument?resolve(directory,'project-documents'):settings.provider === 'local' ? settings.localDirectory : filesDirectory;
   if (!isAbsolute(folder)) fail(422, '请在连接设置指定服务器上的绝对附件目录。');
   mkdirSync(folder, { recursive: true });
   const id = randomUUID();
@@ -270,7 +290,7 @@ async function sendMediaFile(request, response, file, extension, disposition = '
     response.setHeader('Content-Range', `bytes ${start}-${end}/${file.size}`);
   }
   response.setHeader('Cache-Control', 'private, no-store');
-  response.setHeader('Content-Type', mediaTypes[extension][1]);
+  response.setHeader('Content-Type', file.mime ?? mediaTypes[extension][1]);
   response.setHeader('Content-Disposition', disposition);
   response.setHeader('Accept-Ranges', 'bytes');
   response.setHeader('Content-Length', end - start + 1);
@@ -295,9 +315,19 @@ function generationView(row, mode) {
 function publicationView(row) {
   if (!row) fail(404, '未找到这项发布任务。');
   const awaitingReview = row.status === 'awaiting_review';
+  const recording = JSON.parse(row.recording_source ?? 'null');
+  const localCover = recording?.cover ? `${access.basePath}/api/recordings/${recording.batchId}/${recording.purpose}/cover?mode=${row.mode}&v=${recording.revision}` : null;
+  const distribution=JSON.parse(row.distribution_options??'null');
+  const video=!recording&&row.mode==='live'&&row.generation_id?getGeneration.get(row.generation_id):null;
+  const defaultCover=recording?localCover:row.mode==='mock'?generationResult(row.generation_id,row.created).coverUrl:
+    video?.mode===row.mode?generationView(video,row.mode).coverUrl:row.cover;
+  const coverUrl=distribution?.coverMode==='custom'?access.basePath+'/api/files/'+distribution.coverFileId+'/preview':
+    distribution?.coverMode==='none'?null:defaultCover;
   return {
-    id: row.id, generationId: row.generation_id, accountId: row.account, title: row.title,
-    description: row.description, coverUrl: row.mode === 'mock' ? generationResult(row.generation_id, row.created).coverUrl : row.cover, ai: Boolean(row.ai), planned: row.planned,
+    id: row.id, generationId: row.generation_id, ...(recording ? { recording } : {}), accountId: row.account, title: row.title,
+    description: row.description, coverUrl, ai: Boolean(row.ai), planned: row.planned,reviewNote:row.review_note,
+    canRevise:row.status==='scheduled'&&!row.payload&&!row.source_id&&row.submitted===null,
+    canRetry:['failed','missed'].includes(row.status)&&(!row.payload&&!row.source_id&&row.submitted===null||row.status==='failed'&&row.upstream_status==='40'),
     zone: row.zone, status: row.status, created: row.created, submitted: row.submitted, updated: row.updated,
     sourceTaskId: row.source_id, materialId: row.material_id, error: row.error, mode: row.mode,
     account: row.account_snapshot ? JSON.parse(row.account_snapshot) : null,
@@ -305,6 +335,12 @@ function publicationView(row) {
       automationRunId: database.prepare('SELECT id FROM automation_run WHERE publication_id=? AND mode=?').get(row.id, row.mode)?.id
     } : {})
   };
+}
+
+function recordingReference(value) {
+  if (!value || !Number.isSafeInteger(value.revision) || value.revision < 1 ||
+      typeof value.purpose !== 'string' || !/^(?:introduction|tutorial|review|[a-f\d-]{36})$/.test(value.purpose)) fail(400, '请选择有效的成片版本。');
+  return { batchId: validId(value.batchId), purpose: value.purpose, revision: value.revision };
 }
 
 function generationParameters(body, catalog) {
@@ -319,47 +355,74 @@ function timezone(value) {
   catch { fail(400, '请选择有效的时区。'); }
 }
 
-async function createPublication(body, mode, { beforeInsert, awaitingReview = false } = {}) {
+function checkPublicationRecording(mode, reference) {
+  return reference.campaign && !reference.approvalRequired ? recordingJobs.completed(mode, reference) : recordingJobs.approved(mode, reference);
+}
+
+async function createPublication(body, mode, { beforeInsert, awaitingReview = false, campaignSource = false, campaignDistribution=false, recordingApprovalRequired = false } = {}) {
   const id = validId(body.id);
-  const generationId = validId(body.generationId);
-  const generation = getGeneration.get(generationId);
-  if (!generation?.source_id || generation.mode !== mode) fail(409, '请先选择当前模式中已完成的视频。');
+  if (body.recording && (body.generationId || awaitingReview && !campaignSource)) fail(400, '请选择单个成片来源。');
+  const recording = body.recording ? recordingReference(body.recording) : null;
+  const generationId = recording ? null : validId(body.generationId);
+  const generation = recording ? null : getGeneration.get(generationId);
+  if (!recording && (!generation?.source_id || generation.mode !== mode)) fail(409, '请先选择当前模式中已完成的视频。');
   if (typeof body.accountId !== 'string' || !/^[1-9]\d{0,18}$/.test(body.accountId)) fail(400, '请选择目标账号。');
   let existing = getPublication.get(id);
   const live = mode === 'live';
   const connection = live ? configuration('social') : {};
-  if (existing && (existing.mode !== mode || existing.generation_id !== generationId || existing.account !== body.accountId ||
+  const sameRecording = row => {
+    const source = JSON.parse(row.recording_source ?? 'null');
+    return recording ? source?.batchId === recording.batchId && source.purpose === recording.purpose && source.revision === recording.revision &&
+      Boolean(source.campaign) === campaignSource && Boolean(source.approvalRequired) === recordingApprovalRequired : !source;
+  };
+  if (existing && (existing.mode !== mode || existing.generation_id !== generationId || !sameRecording(existing) || existing.account !== body.accountId ||
       live && existing.scope !== connection.scope)) fail(409, '该任务编号已用于另一份发布草稿。');
-  if (live && generation.scope !== configuration('video').scope) fail(409, '视频密钥已更换，请改回生成这条视频时用的密钥。');
+  if (live && generation && generation.scope !== configuration('video').scope) fail(409, '视频密钥已更换，请改回生成这条视频时用的密钥。');
   const account = live ? existing ? JSON.parse(existing.account_snapshot) : (await socialClient(connection).accounts({ id: body.accountId })).accounts[0] :
     accounts.find(item => item.id === body.accountId && item.authStatus === 20);
   if (!account || live && !existing && !account.canPublish) fail(400, '请选择仍在有效期内的已授权账号。');
   existing = getPublication.get(id);
-  const title = validateText(body.title, 100, '发布标题');
-  const description = account.platform === 'YouTube' ? validateText(body.description ?? '', 1000, '视频描述', false) : '';
+  const distribution=campaignDistribution?distributionFields(body):null;
+  const rawCopy={title:validateText(body.title,100,'发布标题'),description:validateText(body.description??'',1000,'视频描述',false)};
+  const {title,description}=platformCopy(account.platform,{...rawCopy,topics:distribution?.topics});
+  validateDistributionCover(distribution,mode);
+  const storedDistribution=distribution?JSON.stringify(distribution):null;
   const zone = timezone(body.zone);
   const now = Date.now();
   const planned = body.planned ?? null;
-  const cover = existing?.cover ?? (live ? null : generation.cover);
+  const cover = existing?.cover ?? (live || recording ? null : generation.cover);
   if (typeof body.ai !== 'boolean') fail(400, '请选择 AI 生成标记。');
   const ai = Number(body.ai);
   if (existing) {
-    if (existing.mode !== mode || existing.generation_id !== generationId || existing.account !== body.accountId ||
+    if (existing.mode !== mode || existing.generation_id !== generationId || !sameRecording(existing) || existing.account !== body.accountId ||
         live && existing.scope !== connection.scope || existing.title !== title ||
         existing.description !== description || existing.cover !== cover || existing.ai !== ai || existing.zone !== zone ||
-        existing.planned !== planned) fail(409, '该任务编号已用于另一份发布草稿。');
+        existing.planned !== planned||existing.distribution_options!==storedDistribution) fail(409, '该任务编号已用于另一份发布草稿。');
     return publicationView(existing);
   }
   if (awaitingReview && planned === null || planned !== null && (!Number.isSafeInteger(planned) || !awaitingReview && planned <= now)) fail(400, '请选择有效的预约时间。');
-  if (live && generation.state !== 'completed' || generation.expires !== null && generation.expires <= Math.max(planned ?? now, now)) {
+  if (generation && (live && generation.state !== 'completed' || generation.expires !== null && generation.expires <= Math.max(planned ?? now, now))) {
     fail(400, '这个视频在所选时间无法使用，请调整预约时间或更换视频。');
+  }
+  if (recording) {
+    if (live) recordingStorage();
+    await recordingJobs.artifact(mode, recording.batchId, recording.purpose, recording.revision);
+    const ready = campaignSource ? checkPublicationRecording(mode,{...recording,campaign:true,approvalRequired:recordingApprovalRequired}) :
+      recordingJobs.approved(mode, recording, true);
+    if (campaignSource) {
+      recording.campaign = true;
+      recording.approvalRequired = recordingApprovalRequired;
+    }
+    recording.cover = ready.exports?.includes('cover') ?? false;
+    const saved = getPublication.get(id);
+    if (saved) return createPublication(body,mode,{beforeInsert,awaitingReview,campaignSource,campaignDistribution,recordingApprovalRequired});
   }
   beforeInsert?.();
   database.prepare(`INSERT INTO publication
-    (id, generation_id, account, title, description, cover, ai, planned, zone, status, created, updated, mode, scope, video_scope, account_snapshot)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, generationId, account.id, title, description, cover, ai,
+    (id, generation_id, account, title, description, cover, ai, planned, zone, status, created, updated, mode, scope, video_scope, account_snapshot, recording_source,distribution_options)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?)`).run(id, generationId, account.id, title, description, cover, ai,
     planned, zone, awaitingReview ? 'awaiting_review' : planned === null ? 'queued' : 'scheduled', now, now, mode, connection.scope ?? null,
-    generation.scope, live ? JSON.stringify(account) : null);
+    generation?.scope ?? null, live ? JSON.stringify(account) : null, recording && JSON.stringify(recording),storedDistribution);
   return publicationView(getPublication.get(id));
 }
 
@@ -491,6 +554,42 @@ async function attachmentReferences(ids) {
   if (!config.accessKeyId || !config.accessKeySecret || !config.bucket || !config.region) fail(422, '请补齐 OSS 密钥、Bucket 和地域。');
   return ossReferenceLinks({ ...config, endpoint: ossEndpoint(config.endpoint), customDomain: httpsOrigin(config.customDomain), prefix: storagePrefix(config.prefix) }, files);
 }
+function validateDistributionCover(distribution,mode) {
+  if(distribution?.coverMode!=='custom')return;
+  const file=database.prepare('SELECT name,size FROM uploaded_file WHERE id=?').get(distribution.coverFileId);
+  if(!file||!/\.(png|jpe?g)$/iu.test(file.name)||file.size>10*1024*1024)fail(422,'请选择不超过 10 MB 的 JPG 或 PNG 封面。');
+  if(mode==='live')recordingStorage();
+}
+
+async function publicationCover(distribution,fallback) {
+  if(distribution?.coverMode==='none')return '';
+  if(distribution?.coverMode!=='custom')return fallback;
+  const file=await getUpload(distribution.coverFileId);
+  await previewImageType(file.path,file.name);
+  const [reference]=await attachmentReferences([file.id]);
+  return reference.url;
+}
+
+function recordingStorage() {
+  const config = storageConfiguration();
+  if (config.provider === 'local') {
+    const origin = httpsOrigin(config.publicOrigin);
+    if (!origin) fail(422, '请先在连接设置为成片配置公网 HTTPS 文件服务，或改用 OSS。');
+    return { origin };
+  }
+  if (!config.accessKeyId || !config.accessKeySecret || !config.bucket || !config.region) fail(422, '请补齐 OSS 密钥、Bucket 和地域。');
+  return { oss: { ...config, endpoint: ossEndpoint(config.endpoint), customDomain: httpsOrigin(config.customDomain), prefix: `${storagePrefix(config.prefix)}/recordings` } };
+}
+
+async function recordingMedia(mode, reference) {
+  checkPublicationRecording(mode, reference);
+  const { batchId, purpose, revision } = reference;
+  const { origin, oss } = recordingStorage();
+  const files = await Promise.all((reference.cover ? ['video', 'cover'] : ['video']).map(type => recordingJobs.artifact(mode, batchId, purpose, revision, type)));
+  const [url, cover] = origin ? files.map((_, i) => signedMediaPath(`${access.basePath}/recording-media/${batchId}/${purpose}/${revision}/${i === 0 ? 'video' : 'cover'}`, origin, directory)) :
+    (await ossReferenceLinks(oss, files.map(file => ({ ...file, id: `${batchId}-${purpose}-v${revision}`, name: `clip${file.extension}` })))).map(item => item.url);
+  return { state: 'completed', url, cover };
+}
 
 function seal(value) {
   const file = resolve(directory, '.credentials-key');
@@ -518,7 +617,7 @@ function configure(name, body) {
   return settingView(name);
 }
 
-const liveJobs = createLiveJobs(database, configuration, lateWindow);
+const liveJobs = createLiveJobs(database, configuration, lateWindow, recordingMedia,publicationCover,campaignUsage.publicationResult);
 let modelCache;
 let imageModelCache;
 
@@ -633,7 +732,10 @@ async function conversationAgent(body, mode) {
     if(last?.type!=='user'||last.text?.trim()!==message||fileIds.some(fileId=>!last.files?.some(file=>file.id===fileId)))fail(409,'本条消息尚未保存到当前对话，请重新发送。');
     const recent=database.prepare('SELECT data FROM agent_turn WHERE mode=? AND conversation_id=? ORDER BY created DESC LIMIT 3').all(mode,conversationId).map(row=>JSON.parse(row.data));
     const zone=readSetting('preferences').zone||'Asia/Shanghai';
-    const accountQuery=filters=>queryAccounts(mode,filters);
+    const accountQuery=async filters=>{
+      const result=await queryAccounts(mode,filters);
+      return {...result,accounts:result.accounts.map(account=>({...account,positioning:contentOperations.profiles.get(mode,account.id)}))};
+    };
     let automationDraft = latestAutomationDraft(snapshot.chat);
     const contentDrafts = {project:latestContentCard(snapshot.chat,'project'),campaign:latestContentCard(snapshot.chat,'campaign')};
     const resource=async(kind,targetId,refresh=false)=>{
@@ -673,6 +775,8 @@ async function conversationAgent(body, mode) {
         return result;
       },
       contentDrafts: () => contentDrafts,
+      recordings: (tool, args, prior, attachment) => recordingAgentCard(mode, tool, args, prior, attachment),
+      reviewedRecording: reference => recordingJobs.approved(mode, recordingReference(reference), true),
       operations: async (tool,args) => {
         const result=await contentAgentCard(mode,tool,args,contentDrafts,zone,fileIds);
         if(result.card.kind==='draft'||result.card.kind==='action')contentDrafts[result.card.entity]=result.card;
@@ -686,7 +790,7 @@ async function conversationAgent(body, mode) {
       for(const changedId of result.changedIds){
         if(getGeneration.get(changedId)||getPublication.get(changedId)||database.prepare('SELECT id FROM image_generation WHERE id=?').get(changedId))fail(409,'该草稿已在其他页面确认，请先刷新当前对话。');
         const draft=result.drafts.find(item=>item.id===changedId);
-        if(!draft.generationId&&draft.credits==null){database.prepare('DELETE FROM image_quote WHERE id=?').run(changedId);database.prepare('DELETE FROM video_quote WHERE id=?').run(changedId);}
+        if(!draft.generationId&&!draft.recording&&draft.credits==null){database.prepare('DELETE FROM image_quote WHERE id=?').run(changedId);database.prepare('DELETE FROM video_quote WHERE id=?').run(changedId);}
         database.prepare('INSERT OR REPLACE INTO agent_lineage VALUES(?,?,?,?,?)').run(mode,changedId,conversationId,draft.source?JSON.stringify(draft.source):null,Date.now());
       }
       const committed=new Map();
@@ -767,9 +871,17 @@ function createGeneration(body, mode) {
 }
 
 const automation = createAutomation(database, {
-  connection: mode => {
+  usage:campaignUsage.record,
+  positioning:(mode,id)=>contentOperations.profiles.get(mode,id),
+  connection: (mode, kind) => {
     if (mode === 'mock') return 'mock';
-    const video = configuration('video'), social = configuration('social');
+    const social = configuration('social');
+    if (kind && kind !== 'ai') {
+      if (!social.ready) fail(422, '请先配置社媒连接。');
+      recordingStorage();
+      return [kind, social.scope];
+    }
+    const video = configuration('video');
     if (!video.ready || !social.ready) fail(422, '请先配置视频生成和社媒连接。');
     return [video.scope, social.scope];
   },
@@ -794,26 +906,57 @@ const automation = createAutomation(database, {
     const row = getPublication.get(id);
     return row?.mode === mode ? publicationView(row) : null;
   },
-  reviewPublication: (id, mode, { action, planned, title, description }) => {
+  reviewPublication: (id, mode, { action, planned, title, description, note, ...copyOptions }) => {
     const row = getPublication.get(id);
-    if (!row || row.mode !== mode || row.status !== 'awaiting_review') fail(409, '排期已更新，请刷新后重试。');
+    if (!row || row.mode !== mode) fail(409, '排期已更新，请刷新后重试。');
+    if(action==='supersede'){
+      const changed=database.prepare("UPDATE publication SET status='superseded',updated=? WHERE id=? AND status IN ('scheduled','awaiting_review') AND payload IS NULL AND source_id IS NULL AND submitted IS NULL")
+        .run(Date.now(),id);
+      if(!changed.changes)fail(409,'排期已经开始提交，当前无法修改。');
+      return;
+    }
+    if(row.status!=='awaiting_review')fail(409,'排期已更新，请刷新后重试。');
     if (action === 'approve') {
       const platform = row.account_snapshot ? JSON.parse(row.account_snapshot).platform : accounts.find(account => account.id === row.account)?.platform;
-      database.prepare("UPDATE publication SET status='scheduled',planned=?,title=?,description=?,updated=? WHERE id=?")
-        .run(planned, title, platform === 'YouTube' ? description : '', Date.now(), id);
+      const distribution=row.distribution_options?distributionFields({...JSON.parse(row.distribution_options),...copyOptions}):null;
+      validateDistributionCover(distribution,mode);
+      const copy=platformCopy(platform,{title,description,topics:distribution?.topics});
+      database.prepare("UPDATE publication SET status='scheduled',planned=?,title=?,description=?,distribution_options=?,updated=? WHERE id=?")
+        .run(planned,copy.title,copy.description,distribution?JSON.stringify(distribution):null,Date.now(),id);
     } else {
-      database.prepare('UPDATE publication SET status=?,updated=? WHERE id=?')
-        .run(action === 'reject' ? 'rejected' : 'canceled', Date.now(), id);
+      database.prepare('UPDATE publication SET status=?,review_note=?,updated=? WHERE id=?')
+        .run(action === 'reject' ? 'rejected' : 'canceled',note||null,Date.now(),id);
     }
   },
   quote: estimate, generate: createGeneration, publish: createPublication,
   resolveContent:(mode,body)=>contentOperations.resolveContent(mode,body),
   verifyContent:(mode,content)=>{const scope=mode==='mock'?'mock':configuration('ai').scope;if(!scope||scope!==content.aiScope)fail(409,'对话 AI 连接已变化，请重新保存规则。');},
-  compose:(mode,input)=>contentOperations.compose(mode,input)
+  compose:(mode,input)=>contentOperations.compose(mode,input),
+  campaignMedia,
+  checkRecording:(mode,reference,id,approvalRequired)=>{
+    recordingJobs.completed(mode,reference,id);
+    if(approvalRequired)recordingJobs.approved(mode,reference);
+  },
+  selectRecording:campaignApprovedAsset,
+  composeCopy:(mode,{rule,account})=>{
+    const {project,target,theme,idea,language,brief}=rule.content;
+    const clip=rule.media?.reference ? recordingJobs.report(mode,rule.media.reference.batchId,rule.media.reference.purpose,rule.media.reference.revision) : null;
+    if(mode==='mock')return {title:`${theme.slice(0,55)} · ${account.name.slice(0,36)}`,description:`${clip?.title||theme} · ${account.platform} · ${target.positioning.audience}`.slice(0,1000)};
+    return composeCampaignCopy(configuration('ai'),{
+      project:{name:project.name,facts:project.facts,brand:project.brand,cta:project.cta,constraints:project.constraints,productVersion:project.productVersion,industryDetails:project.industryDetails},
+      theme,idea,brief,language,account:target,
+      clip:clip ? {title:clip.title,narration:clip.shots.map(shot=>shot.text)} : generationView(getGeneration.get(rule.content.production.id),mode).parameters.prompt
+    },usage=>campaignUsage.record(mode,'copyModel',rule.content,usage));
+  }
 });
 
 const contentOperations=createContentOperations(database,{
   automation,
+  usage:campaignUsage,
+  cover:validateDistributionCover,
+  applyIntake:(mode,body,current)=>projectIntake.apply(mode,body,current),
+  accountScope:tagScope,
+  asset:campaignApprovedAsset,
   models:mode=>mode==='mock'?models:liveModels(),
   account:async (mode,id)=>{
     const account=(await queryAccounts(mode,{id})).accounts.find(item=>item.id===id&&item.authStatus===20&&item.canPublish!==false);
@@ -827,13 +970,16 @@ const contentOperations=createContentOperations(database,{
     const formats=['故事短片','情景演示','镜头特写'];
     return Array.from({length:context.count},(_,i)=>({theme:`${angles[i%angles.length]} · ${formats[Math.floor(i/angles.length)]}`,idea:`围绕「${context.project.name}」已提供的资料，采用${formats[Math.floor(i/angles.length)]}表现${angles[i%angles.length]}；结合推广目标 ${context.goal.slice(0,120)}，不增加未核实的产品信息。`}));
   },
-  compose:async(mode,context)=>{
-    if(mode==='live')return composeContent(configuration('ai'),context);
+  compose:async(mode,context,onUsage)=>{
+    if(mode==='live')return composeContent(configuration('ai'),context,onUsage);
     const date=new Date(context.scheduledAt).toISOString();
     const theme=context.theme||`第 ${context.history.length+1} 次动态创作`;
     return {prompt:`${theme}：${context.idea||context.direction}\n项目：${context.project.name}；依据资料 ${context.project.facts.slice(0,1500)}，结合参考素材，以 ${context.video.duration} 秒、${context.video.ratio} 展示不同场景。面向 ${context.account.country||context.account.platform}，本次创意时间 ${date}，账号 ${context.account.id}。`,title:`${context.project.name.slice(0,45)} · ${theme.slice(0,40)}`,description:`模拟创作：${context.goal.slice(0,300)}`,summary:`${theme} · ${context.account.platform}`};
   }
 });
+
+const projectIntake=createProjectIntake(database,{file:getUpload,project:contentOperations.project,
+  summarize:context=>summarizeProjectSources(configuration('ai'),context)});
 
 function recordingNarration(mode) {
   if (mode !== 'live' || process.env.BIAI_RECORDING_VOICE === 'off') return null;
@@ -845,8 +991,8 @@ function recordingNarration(mode) {
 }
 
 const recordingJobs = createRecordingJobs(database, { directory, file: getUpload, project: contentOperations.project,
-  narration: recordingNarration, voices: recordingVoices,
-  analyze: (file, folder, { mode, goals, workflow }) => {
+  narration: recordingNarration, voices: recordingVoices,usage:campaignUsage.record,
+  analyze: (file, folder, { mode, goals, project, language, workflow,usage }) => {
     const env = currentEnv();
     const cloud = mode === 'live' && env('BIAI_RECORDING_ANALYSIS_PROVIDER') === 'cloud';
     const localPort = Number(env('BIAI_RECORDING_LOCAL_PORT'));
@@ -856,15 +1002,101 @@ const recordingJobs = createRecordingJobs(database, { directory, file: getUpload
     const vision = model && key ? { provider: 'doubao', model, key } : null;
     const local = !cloud && Number.isInteger(localPort) && localPort > 0 && localPort <= 65535;
     const localModel = env('BIAI_RECORDING_LOCAL_MODEL') || 'recording';
+    const recordModel=detail=>usage?.('analysisModel',detail);
+    const callLocal=async callback=>{
+      const started=Date.now();let status='failed';
+      try{const value=await callback();status='completed';return value;}
+      finally{recordModel({provider:'local',model:localModel,status,seconds:(Date.now()-started)/1000});}
+    };
     return analyzeRecording(file, folder, {
-      workflow, goals, includeFrames: Boolean(vision), whisper: env('BIAI_RECORDING_WHISPER'), whisperModel: env('BIAI_RECORDING_WHISPER_MODEL'),
-      plan: local ? evidence => planRecordingLocally(localPort, localModel, evidence) :
-        vision || ai?.ready ? (evidence, frames) => planRecording(vision || ai, evidence, frames) : undefined,
-      planDrafts: local ? input => planDraftsLocally(localPort, localModel, input) :
-        vision || ai?.ready ? (input, frames) => planRecordingDrafts(vision || ai, recordingDraftInstructions, input, frames) : undefined
+      workflow, goals, project, language, includeFrames: Boolean(vision), whisper: env('BIAI_RECORDING_WHISPER'), whisperModel: env('BIAI_RECORDING_WHISPER_MODEL'),
+      onTranscribe:detail=>usage?.('transcription',detail),
+      plan: local ? evidence => callLocal(()=>planRecordingLocally(localPort, localModel, evidence)) :
+        vision || ai?.ready ? (evidence, frames) => planRecording(vision || ai, evidence, frames,recordModel) : undefined,
+      planDrafts: local ? input => callLocal(()=>planDraftsLocally(localPort, localModel, input)) :
+        vision || ai?.ready ? (input, frames) => planRecordingDrafts(vision || ai, recordingDraftInstructions, input, frames,recordModel) : undefined
     });
   }
 });
+
+async function campaignAsset(mode, reference) {
+  const {batchId,purpose,revision}=reference;
+  const report=recordingJobs.report(mode,batchId,purpose,revision);
+  const artifact=await recordingJobs.artifact(mode,batchId,purpose,revision);
+  const hash=createHash('sha256');
+  for await(const chunk of createReadStream(artifact.path))hash.update(chunk);
+  const ranges=report.shots.flatMap(shot=>(shot.retained??[[shot.start,shot.end]])
+    .map(([start,end])=>({start,end})));
+  return {reference,identity:hash.digest('hex'),format:report.format,duration:report.duration,language:report.language,sourceHash:report.source.sha256||report.source.fileId,ranges};
+}
+
+function campaignApprovedAsset(mode,projectId,input) {
+  const reference=recordingReference(input);
+  recordingJobs.completed(mode,reference,projectId);
+  recordingJobs.approved(mode,reference);
+  return campaignAsset(mode,reference);
+}
+
+async function campaignMedia(mode, content) {
+  const {production,project,theme,idea,brief}=content;
+  if(production.kind==='existing')return {media:await campaignApprovedAsset(mode,project.id,production.asset)};
+  let batch;
+  try{batch=recordingJobs.get(mode,production.id);}catch(error){if(error.status!==404)throw error;}
+  if(!batch){
+    const {focus,audience,guidance}=production.accounts[0].positioning;
+    const language=production.language.toLowerCase();
+    const supported=language==='auto'?'auto':language.startsWith('zh')?'zh-CN':language.startsWith('en')?'en':null;
+    if(!supported)return {issue:'录屏自动制作目前支持中文或英文旁白，请更换语言或选择对应语言的已有成片。'};
+    const title=theme.replace(/[|\r\n]+/gu,' ').slice(0,58);
+    const detail=[focus,audience,idea,guidance,brief].filter(Boolean).join('，').replace(/[|\r\n]+/gu,' ');
+    const goals=`${title} | ${detail}`.slice(0,140);
+    await recordingJobs.create(mode,{id:production.id,fileId:production.fileId,projectId:project.id,goals,language:supported},{projectSnapshot:project});
+    return {};
+  }
+  if(batch.stage==='failed')return {issue:batch.analysisError||'录屏分析失败，请检查原片。'};
+  if(batch.stage!=='ready'||batch.clips.some(clip=>['queued','working'].includes(clip.status)))return {};
+  const completed=batch.clips.filter(clip=>clip.status==='completed').sort((a,b)=>(
+    (b.history[0]?.created??0)-(a.history[0]?.created??0)
+  ))[0];
+  if(completed){
+    const media=await campaignAsset(mode,{batchId:batch.id,purpose:completed.purpose,revision:completed.revision});
+    return media.format===production.format?{media}:{issue:'成片画幅与推广计划不一致，请调整草稿后重新制作。'};
+  }
+  const clip=batch.clips.find(item=>item.draftReady);
+  if(!clip)return {issue:batch.analysisError||'录屏未生成可用成片，请在录屏成片中补充选段和旁白。'};
+  const draft=recordingJobs.edit(mode,batch.id,clip.purpose);
+  const selected=draft.format===production.format?clip:recordingJobs.saveDraft(mode,batch.id,clip.purpose,
+    {...draft,format:production.format}).clips.find(item=>item.purpose===clip.purpose);
+  recordingJobs.confirm(mode,batch.id,[{purpose:clip.purpose,revision:selected.draftRevision}]);
+  return {};
+}
+
+async function recordingAgentCard(mode, tool, args, prior, attachment) {
+  if (tool === 'list_recordings') {
+    const projectId = validId(args.projectId);
+    const batches = recordingJobs.list(mode, projectId).slice(0, 8).map(batch => ({ id: batch.id, fileName: batch.fileName, stage: batch.stage,
+      clips: batch.clips.map(clip => ({ purpose:clip.purpose,title: clip.title, status: clip.status,
+        revision:clip.revision,format:clip.format,review:clip.review?.status,
+        approvedVersions:clip.history.filter(version=>version.review?.status==='approved').map(version=>version.revision) })) }));
+    return { text: batches.length ? `找到了 ${batches.length} 个录屏批次。` : '该项目还没有录屏批次。', card: { kind: 'list', projectId, batches } };
+  }
+  const previous = args.newDraft === true ? null : prior;
+  const sourceBatchId = args.sourceBatchId ? validId(args.sourceBatchId) : attachment ? null : previous?.sourceBatchId;
+  const sourceBatch = sourceBatchId ? recordingJobs.get(mode, sourceBatchId) : null;
+  const projectId = args.projectId ? validId(args.projectId) : sourceBatch?.projectId ?? previous?.projectId;
+  const project = projectId ? contentOperations.project(mode, projectId) : null;
+  if (sourceBatch && sourceBatch.projectId !== projectId) fail(409, '请选择原录屏所属的项目，或在当前对话上传录屏。');
+  const source = sourceBatch ? await recordingJobs.source(mode, sourceBatchId) : attachment ?? (previous?.fileId ? await getUpload(previous.fileId) : null);
+  if (source && !/\.(mp4|mov)$/i.test(source.name)) fail(422, '录屏只支持 MP4 或 MOV，请更换附件。');
+  const language = args.language ?? previous?.language ?? 'auto';
+  if (!['auto', 'zh-CN', 'en'].includes(language)) fail(422, '请选择跟随原片、简体中文或英语旁白。');
+  const goals = args.goals === undefined ? previous?.goals ?? '' : validateText(args.goals, 600, '录屏用途', false);
+  const missing = [!project && '已保存的项目', !source && '一段录屏'].filter(Boolean);
+  return { text: missing.length ? `请继续补充${missing.join('和')}。` : '可以复用这段录屏。确认后开始分析和准备成片草稿。', card: {
+    kind: 'draft', id: randomUUID(), projectId, projectName: project?.name, fileId: source?.id, fileName: source?.name,
+    sourceBatchId, language, goals, missing, ready: !missing.length
+  } };
+}
 
 function latestAutomationDraft(chat) {
   const last = chat.findLast(entry => ['draft', 'saved'].includes(entry.automation?.kind))?.automation;
@@ -885,8 +1117,10 @@ async function contentAgentCard(mode,tool,args,drafts,zone,currentFiles=[]) {
     const keyword=validateText(args.keyword??'',80,'名称',false).toLowerCase();
     const list=id?[read(mode,validId(id))]:(isProject?contentOperations.projects(mode):contentOperations.campaigns(mode));
     const rows=list.filter(item=>!keyword||item.name.toLowerCase().includes(keyword)).slice(0,20);
-    const items=rows.map(item=>isProject?{id:item.id,name:item.name,revision:item.revision,...(id?{facts:item.facts,sellingPoints:item.sellingPoints,audience:item.audience,brand:item.brand,constraints:item.constraints,files:item.files}:{}),fileCount:item.fileIds?.length||0}:
-      {id:item.id,name:item.name,revision:item.revision,projectId:item.projectId,projectName:item.projectName,state:item.state,remaining:item.remaining,totalSlots:item.totalSlots,reservedCredits:item.reservedCredits,totalCredits:item.totalCredits,...(id?{goal:item.goal,direction:item.direction,entries:item.entries,accountIds:item.accountIds,policy:item.policy,frequency:item.frequency,startsAt:item.startsAt,publishAt:item.publishAt,video:item.video,runs:item.runs.slice(-15).map(({id,ruleId,status,theme,scheduledAt,accountId,error})=>({id,ruleId,status,theme,scheduledAt,accountId,error}))}:{})});
+    const items=rows.map(item=>isProject?{id:item.id,name:item.name,revision:item.revision,...(id?{facts:item.facts,sellingPoints:item.sellingPoints,audience:item.audience,brand:item.brand,constraints:item.constraints,files:item.files,recordings:item.recordings,productVersion:item.productVersion,cta:item.cta,featureStatus:item.featureStatus}:{}),fileCount:item.fileIds?.length||0}:
+      {id:item.id,name:item.name,revision:item.revision,projectId:item.projectId,projectName:item.projectName,state:item.state,remaining:item.remaining,totalSlots:item.totalSlots,reservedCredits:item.reservedCredits,totalCredits:item.totalCredits,...(id?{goal:item.goal,direction:item.direction,entries:item.entries,accountIds:item.accountIds,policy:item.policy,frequency:item.frequency,startsAt:item.startsAt,publishAt:item.publishAt,video:item.video,
+        runs:item.runs.filter(run=>(args.period==null||run.day===args.period)&&(!args.status||run.status===args.status)).slice(-15)
+          .map(({id,ruleId,status,theme,scheduledAt,accountId,error,day})=>({id,ruleId,status,theme,scheduledAt,accountId,error,day,link:'#automation/'+ruleId+'/'+id}))}:{})});
     return {text:`找到 ${rows.length} 个${operationName}。`,card:{kind:'list',entity,items}};
   }
   if(tool==='prepare_campaign_action') {
@@ -905,9 +1139,15 @@ async function contentAgentCard(mode,tool,args,drafts,zone,currentFiles=[]) {
     if(!['append','replace','clear'].includes(args.attachments))fail(400,'请选择参考素材操作。');
     changes.fileIds=args.attachments==='clear'?[]:args.attachments==='replace'?currentFiles:[...new Set([...(previous?.proposal?.fileIds||prior?.fileIds||[]),...currentFiles])];
   }
+  if(isProject&&args.recordingAttachments){
+    if(!['append','replace','clear'].includes(args.recordingAttachments))fail(400,'请选择源录屏操作。');
+    changes.recordingFileIds=args.recordingAttachments==='clear'?[]:args.recordingAttachments==='replace'?currentFiles:
+      [...new Set([...(previous?.proposal?.recordingFileIds||prior?.recordingFileIds||[]),...currentFiles])];
+  }
   const base=previous?.proposal||prior||{};
   const draft=isProject?await contentOperations.projectDraft(mode,changes,base):await contentOperations.planDraft(mode,changes,base,{zone,generate:args.generateSchedule===true});
   // Persist only user-editable proposal fields, never rule/execution data from a saved campaign.
+  if(isProject)delete draft.proposal.intake;
   if(prior){delete draft.proposal.id;delete draft.proposal.revision;delete draft.proposal.rules;delete draft.proposal.runs;delete draft.proposal.state;delete draft.proposal.enabled;delete draft.proposal.updated;delete draft.proposal.remaining;delete draft.proposal.totalSlots;delete draft.proposal.executed;delete draft.proposal.reservedCredits;}
   const card={kind:'draft',entity,action:args.action,id:prior?.id||previous?.id||randomUUID(),version:randomUUID(),sourceRevision:previous?.sourceRevision??prior?.revision,...draft};
   return {text:card.ready?`请检查并确认${operationName}草稿。`:`已记录${operationName}资料，可继续在对话中补充。`,card};
@@ -928,7 +1168,8 @@ async function confirmContentCard(mode,body) {
     const chat=[...snapshot.chat];chat[index]={type:'text',text:card.kind==='action'?'计划状态已更新。':entity==='project'?'项目已保存，可用于推广与创作。':'推广计划已保存，请检查排期并单独确认启用。',operations:{kind:'saved',entity,id,version,name:saved.name}};
     saveConversation(mode,conversationId,{revision:snapshot.revision,chat,drafts:snapshot.drafts});
   }};
-  const input={...card.proposal,...(card.action==='edit'?{id,revision:card.sourceRevision}:{id:undefined,revision:undefined}),expectedProjectRevision:card.projectRevision};
+  const input={...card.proposal,...(card.action==='edit'?{id,revision:card.sourceRevision}:{id:undefined,revision:undefined}),expectedProjectRevision:card.projectRevision,actor:operator(),
+    ...(card.proposal?.production?{expectedPositioning:Object.fromEntries(card.accounts.map(account=>[account.id,account.positioning.revision]))}:{})};
   const record=card.kind==='action'&&entity==='campaign'?contentOperations.manageCampaign(mode,{id,action:card.action,revision:card.revision},confirmation):
     entity==='project'?await contentOperations.saveProject(mode,input,confirmation):await contentOperations.saveCampaign(mode,input,confirmation);
   return {record,conversation:read()};
@@ -1027,8 +1268,9 @@ function saveConversation(mode, id, body) {
   for (const draft of drafts) {
     validId(draft?.id);
     validateAttachedFiles(draft.files);
-    if (draft.generationId) {
-      validId(draft.generationId);
+    if (draft.generationId || draft.recording) {
+      if (draft.recording) recordingReference(draft.recording);
+      else validId(draft.generationId);
       timezone(draft.zone);
     } else if (!draft.parameters || typeof draft.parameters.model !== 'string' || !Array.isArray(draft.links)) fail(400, '无法保存视频生成草稿。');
   }
@@ -1051,7 +1293,14 @@ async function api(request, path, searchParams) {
   const mode = request.headers['x-biai-mode'] ?? 'mock';
   if (!['mock', 'live'].includes(mode)) fail(400, '运行模式无效。');
   const conversation = path.match(/^\/api\/conversations\/([a-f\d-]+)$/i);
+  const positioning = path.match(/^\/api\/accounts\/([1-9]\d{0,18})\/positioning$/);
   if (method === 'GET') {
+    if(path==='/api/campaigns/usage'){
+      const projectId=searchParams.get('projectId');
+      if(projectId)contentOperations.project(mode,validId(projectId));
+      return campaignUsage.summary(mode,null,projectId);
+    }
+    if (path === '/api/projects/templates') return projectTemplates;
     if (path === '/api/recordings/voices') return recordingVoices.view(recordingNarration(mode)?.scope);
     const projectRecordings = path.match(/^\/api\/projects\/([a-f\d-]+)\/recordings$/i);
     if (projectRecordings) return recordingJobs.list(mode, projectRecordings[1]);
@@ -1072,6 +1321,7 @@ async function api(request, path, searchParams) {
     if (conversation) return conversationView(database.prepare('SELECT * FROM conversation WHERE mode = ? AND id = ?').get(mode, validId(conversation[1])));
     if (path === '/api/bootstrap') return bootstrap(mode);
     if (path === '/api/accounts') return socialAccounts(mode);
+    if (positioning) return contentOperations.profiles.get(mode, positioning[1]);
     const works = path.match(/^\/api\/accounts\/([1-9]\d{0,18})\/works$/);
     if (works) {
       const page = searchParams.get('pageNo') ?? '1';
@@ -1088,11 +1338,18 @@ async function api(request, path, searchParams) {
     if (path === '/api/publications') return database.prepare('SELECT * FROM publication WHERE mode = ? ORDER BY created DESC').all(mode).map(publicationView);
   }
   if (method === 'POST') {
-    const body = await readBody(request, conversation ? 2_000_000 : undefined);
+    const body = await readBody(request, conversation ? 2_000_000 : path==='/api/projects/analyze'?480_000:undefined);
     if (path === '/api/accounts/sync') return socialAccounts(mode, true);
     const refreshWorks = path.match(/^\/api\/accounts\/([1-9]\d{0,18})\/works\/sync$/);
     if (refreshWorks) return socialWorks(mode, refreshWorks[1], 1, true);
-    if (path === '/api/recordings') return recordingJobs.create(mode, body);
+    if (path === '/api/recordings') return recordingJobs.create(mode,body,{actor:operator()});
+    if (path === '/api/recordings/from-conversation') {
+      const conversationId = validId(body.conversationId);
+      const conversation = conversationView(database.prepare('SELECT * FROM conversation WHERE mode=? AND id=?').get(mode, conversationId));
+      const card = conversation.chat.findLast(entry => entry.recordingCard?.kind === 'draft')?.recordingCard;
+      if (!card?.ready || card.id !== validId(body.id)) fail(409, '录屏草稿已变化，请确认对话中的最新草稿。');
+      return recordingJobs.create(mode,card,{actor:operator()});
+    }
     if (path === '/api/settings/tts/voices/sync') {
       await recordingVoices.sync();
       return settingView('tts');
@@ -1110,7 +1367,7 @@ async function api(request, path, searchParams) {
       const speaker = validateText(body.voiceId, 128, '音色 ID');
       if (!validSpeaker(speaker)) fail(422, '请输入有效的豆包音色 ID。');
       const paragraph = validateText(body.text, 60, '试听旁白').replace(/\s+/gu, ' ');
-      const file = await doubaoNarration(resolve(directory, 'voice-previews', config.scope), paragraph, { ...config, speaker });
+      const file = await doubaoNarration(resolve(directory, 'voice-previews', config.scope), paragraph, { ...config, speaker, style: recordingVoiceStyle });
       recordingVoices.verify(config.scope, speaker);
       return { id: basename(file, '.mp3') };
     }
@@ -1118,19 +1375,32 @@ async function api(request, path, searchParams) {
     if (confirmRecording) return recordingJobs.confirm(mode, confirmRecording[1], body.selected);
     const addRecording = path.match(/^\/api\/recordings\/([a-f\d-]+)\/drafts$/i);
     if (addRecording) return recordingJobs.addDraft(mode, addRecording[1]);
+    const reviewRecording = path.match(/^\/api\/recordings\/([a-f\d-]+)\/(introduction|tutorial|review|[a-f\d-]{36})\/review$/i);
+    if (reviewRecording) return recordingJobs.review(mode,reviewRecording[1],reviewRecording[2],{...body,actor:operator()});
     const saveRecording = path.match(/^\/api\/recordings\/([a-f\d-]+)\/([a-f\d-]{36})\/draft$/i);
     if (saveRecording) return recordingJobs.saveDraft(mode, saveRecording[1], saveRecording[2], body);
     const redo = path.match(/^\/api\/recordings\/([a-f\d-]+)\/(introduction|tutorial|review|[a-f\d-]{36})\/redo$/i);
     if (redo) return recordingJobs.redo(mode, redo[1], redo[2], body.revision, body.shots, body);
+    if (path === '/api/projects/analyze') return projectIntake.analyze(mode,body);
     if (path === '/api/projects/save') return contentOperations.saveProject(mode,body);
     if (path === '/api/campaigns/suggest') return {entries:await contentOperations.suggest(mode,body)};
-    if (path === '/api/campaigns/save') return contentOperations.saveCampaign(mode,body);
+    if (path === '/api/campaigns/preview') return contentOperations.planDraft(mode,body);
+    if (path === '/api/campaigns/save') return contentOperations.saveCampaign(mode,{...body,actor:operator()});
     if (path === '/api/campaigns/manage') return contentOperations.manageCampaign(mode,body);
+    if (path === '/api/campaigns/approve-group') return automation.approveGroup(mode,validId(body.id),validId(body.productionId),body.items,operator());
+    if (path === '/api/campaigns/refresh-preview') return contentOperations.refreshCampaign(mode,body);
+    if (path === '/api/campaigns/refresh') return contentOperations.refreshCampaign(mode,{...body,actor:operator()},true);
+    if (positioning) {
+      if (!(await queryAccounts(mode,{id:positioning[1]})).accounts.some(account=>account.id===positioning[1])) fail(404,'找不到该社媒账号。');
+      return contentOperations.profiles.save(mode,positioning[1],body);
+    }
     if (path === '/api/content/confirm') return confirmContentCard(mode,body);
     if (path === '/api/automation/save') return automation.save(mode, { ...body, ...(body.id ? { id: validId(body.id) } : {}) });
     if (path === '/api/automation/confirm-draft') return confirmAutomationDraft(mode, body);
     if (path === '/api/automation/manage') return automation.manage(mode, { ...body, id: validId(body.id) });
-    if (path === '/api/automation/review') return automation.review(mode, { ...body, id: validId(body.id) });
+    if (path === '/api/automation/review') return automation.review(mode, { ...body, id: validId(body.id), actor:operator() });
+    if (path === '/api/automation/replace-recording') return automation.replaceRecording(mode,{id:validId(body.id),recording:body.recording,actor:operator()});
+    if (path === '/api/automation/change-destination') return automation.changeDestination(mode,{id:validId(body.id),accountId:body.accountId,planned:body.planned,actor:operator()});
     if (path === '/api/account-tags') return accountTags.save(tagWriteScope(mode, body), body);
     if (path === '/api/account-tags/delete') return accountTags.remove(tagWriteScope(mode, body), body);
     if (path === '/api/account-tags/assign') return accountTags.assign(tagWriteScope(mode, body), body);
@@ -1227,6 +1497,15 @@ const server = createServer(async (request, response) => {
       await sendSharedMedia(request, response, url, shared);
       return;
     }
+    const sharedRecording = path.match(/^\/recording-media\/([a-f\d-]+)\/(introduction|tutorial|review|[a-f\d-]{36})\/(\d+)\/(video|cover)$/);
+    if (sharedRecording && ['GET', 'HEAD'].includes(request.method)) {
+      if (!verifyLocalMedia(url, directory)) fail(403, '成片链接无效或已过期。');
+      const [, batchId, purpose, version, type] = sharedRecording;
+      const revision = Number(version);
+      recordingJobs.completed('live', { batchId, purpose, revision });
+      const artifact = await recordingJobs.artifact('live', batchId, purpose, revision, type);
+      return await sendMediaFile(request, response, artifact, artifact.extension, 'inline');
+    }
     response.setHeader('Cache-Control', 'no-store');
     const authorized = sessions.authorized(request);
     if (['GET', 'HEAD'].includes(request.method) && publicAssets.has(path)) {
@@ -1277,20 +1556,40 @@ const server = createServer(async (request, response) => {
       if (!info?.isFile()) fail(404, '找不到这段试听音频。');
       return await sendMediaFile(request, response, { path: file, size: info.size }, '.mp3', 'inline');
     }
-    const recordingVideo = path.match(/^\/api\/recordings\/([a-f\d-]+)\/(?:(introduction|tutorial|review|[a-f\d-]{36})\/video|source)$/i);
+    const reviewSheet = path.match(/^\/api\/recordings\/([a-f\d-]+)\/review-sheet$/i);
+    if (reviewSheet && ['GET', 'HEAD'].includes(request.method)) {
+      const mode = url.searchParams.get('mode') ?? 'mock';
+      if (!['mock', 'live'].includes(mode)) fail(400, '运行模式无效。');
+      const csv = recordingJobs.reviewSheet(mode, reviewSheet[1]);
+      response.setHeader('Cache-Control', 'private, no-store');
+      response.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      response.setHeader('Content-Disposition', 'attachment; filename="recording-review.csv"');
+      return response.end(request.method === 'HEAD' ? undefined : csv);
+    }
+    const recordingVideo = path.match(/^\/api\/recordings\/([a-f\d-]+)\/(?:(introduction|tutorial|review|[a-f\d-]{36})\/(video|cover|subtitles|copy|report)|source)$/i);
     if (recordingVideo && ['GET', 'HEAD'].includes(request.method)) {
       const mode = url.searchParams.get('mode') ?? 'mock';
       if (!['mock', 'live'].includes(mode)) fail(400, '运行模式无效。');
-      const [, id, purpose] = recordingVideo;
+      const [, id, purpose, type] = recordingVideo;
       if (!purpose) {
         const source = await recordingJobs.source(mode, id);
         const extension = extname(source.name).toLowerCase();
         const disposition = url.searchParams.has('download') ? `attachment; filename="biai-agent-recording${extension}"` : 'inline';
         return await sendMediaFile(request, response, source, extension, disposition);
       }
-      const artifact = await recordingJobs.artifact(mode, id, purpose);
-      const disposition = url.searchParams.has('download') ? `attachment; filename="biai-agent-${purpose}-v${artifact.revision}.mp4"` : 'inline';
-      return await sendMediaFile(request, response, artifact, '.mp4', disposition);
+      const revision = url.searchParams.has('v') ? Number(url.searchParams.get('v')) : undefined;
+      if (type === 'report') {
+        const report = recordingJobs.report(mode, id, purpose, revision);
+        response.setHeader('Cache-Control', 'private, no-store');
+        response.setHeader('Content-Type', 'application/json; charset=utf-8');
+        if (url.searchParams.has('download')) response.setHeader('Content-Disposition', `attachment; filename="biai-agent-${purpose}-v${report.revision}-review.json"`);
+        return response.end(request.method === 'HEAD' ? undefined : JSON.stringify(report, null, 2));
+      }
+      const artifact = await recordingJobs.artifact(mode, id, purpose, revision, type);
+      const asFile = url.searchParams.has('download') || ['copy','subtitles'].includes(type);
+      const disposition = asFile ? `attachment; filename="biai-agent-${purpose}-v${artifact.revision}${artifact.extension}"` : 'inline';
+      const mime = asFile && ['copy','subtitles'].includes(type) ? 'text/plain; charset=utf-8' : undefined;
+      return await sendMediaFile(request, response, { ...artifact, mime }, artifact.extension, disposition);
     }
     if (['GET', 'HEAD'].includes(request.method) && demoAssets.has(path)) {
       const file = fileURLToPath(new URL(`./web${path}`, import.meta.url));
@@ -1314,6 +1613,11 @@ const server = createServer(async (request, response) => {
     if (request.method === 'POST' && path === '/api/files') {
       response.statusCode = 201;
       response.end(JSON.stringify(await uploadFile(request)));
+      return;
+    }
+    if (request.method === 'POST' && path === '/api/projects/documents') {
+      response.statusCode = 201;
+      response.end(JSON.stringify(await uploadFile(request,true)));
       return;
     }
     advanceJobs();

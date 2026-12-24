@@ -11,9 +11,11 @@ export const agentTools = [
   { name: 'list_automations', description: '查看自动化任务规则及执行进度，可按规则名或ID筛选，可只查看待审核任务。', arguments: { keyword: 'string?', ruleId: 'string?', reviewOnly: 'boolean?' } },
   { name: 'prepare_automation', description: 'create 更新当前对话的自动化规则草稿，逐轮合并字段。固定提示词沿用原流程；contentMode=dynamic 关联已保存项目，每次执行由 AI 创作新提示词。推广计划使用 prepare_campaign 而非此工具。edit 为修改已有规则，enable/pause/run 为确认入口，review 为已排期任务的审核入口。仅准备卡片。', arguments: { action: 'create|edit|enable|pause|run|review', ruleId: 'string?', runId: 'string?', newDraft: 'boolean?', changes: '{name?,contentMode?:fixed|dynamic,projectId?,creativeBrief?,language?,zone?,startsAt?:YYYY-MM-DDTHH:mm,frequency?:once|daily|weekly,publishAt?:HH:mm,policy?:review|auto,accountId?,title?,description?,maxCredits?:integer,video?:{model?,prompt?,ratio?,resolution?,duration?,audio?}}?' } },
   { name: 'list_projects', description: '查询项目或按明确 ID 读取基础产品资料、卖点、受众、品牌要求、限制和参考素材。', arguments: { projectId: 'string?', keyword: 'string?' } },
-  { name: 'prepare_project', description: '按语义新建或修改项目草稿，逐轮合并资料；只有明确另建时 newDraft=true。attachments 控制本轮附件添加、替换或清空，未指定保留原素材。只准备确认卡片。', arguments: { action: 'create|edit', projectId: 'string?', newDraft: 'boolean?', changes: '{name?,facts?,sellingPoints?,audience?,brand?,constraints?,fileIds?:string[]}', attachments: 'append|replace|clear?' } },
-  { name: 'list_campaigns', description: '查询推广计划列表、当前状态、排期和执行详情。', arguments: { campaignId: 'string?', keyword: 'string?' } },
-  { name: 'prepare_campaign', description: '根据项目资料、推广需求和账号创建或编辑推广计划草稿，逐轮合并参数。generateSchedule=true 时由 AI 制定各期不同主题和创意。编辑仅限尚未开始执行的计划。账户先查授权并填 ID，不猜测预算、账号或自动发布。', arguments: { action: 'create|edit', campaignId: 'string?', newDraft: 'boolean?', generateSchedule: 'boolean?', changes: '{name?,projectId?,goal?,direction?,language?,accountIds?:string[],count?:integer,frequency?:daily|weekly,zone?,startsAt?:YYYY-MM-DDTHH:mm,publishAt?:HH:mm,policy?:review|auto,maxCredits?:integer,totalCredits?:integer,video?:{model?,ratio?,resolution?,duration?,audio?},entries?:[{theme,idea}]}' } },
+  { name: 'list_recordings', description: '按已有项目 ID 查询录屏分析、成片和审核状态，用于继续处理或复用原片。', arguments: { projectId: 'string' } },
+  { name: 'prepare_recording', description: '使用对话中的 MP4/MOV 附件或已选录屏批次的原片，准备分析草稿。可逐轮补充项目、用途及旁白语言。用户确认后才开始分析，制作和发布另行确认。', arguments: { projectId: 'string?', fileId: 'string?', sourceBatchId: 'string?', goals: 'string? 每行一个用途', language: 'auto|zh-CN|en?', newDraft: 'boolean?' } },
+  { name: 'prepare_project', description: '按语义新建或修改项目草稿，逐轮合并资料；只有明确另建时 newDraft=true。attachments 更新参考素材，recordingAttachments 更新源录屏，未指定保留原资料。只准备确认卡片。', arguments: { action: 'create|edit', projectId: 'string?', newDraft: 'boolean?', changes: '{name?,facts?,productVersion?,featureStatus?,cta?,sellingPoints?,audience?,brand?,constraints?,fileIds?:string[],recordingFileIds?:string[]}', attachments: 'append|replace|clear?', recordingAttachments: 'append|replace|clear?' } },
+  { name: 'list_campaigns', description: '查询推广计划或按计划 ID、期次及状态查找待审核、待调整成片等执行记录，结果包含页面入口。', arguments: { campaignId: 'string?', keyword: 'string?', period:'integer?', status:'awaiting_review|needs_material|scheduled|failed?' } },
+  { name: 'prepare_campaign', description: '根据已保存项目和已授权社媒账号收集推广计划。generateSchedule=true 生成各期主题。先查项目下的录屏和成片版本，再引用 fileId 或 batchId/purpose/revision；账号、预算、自动发布由用户确认。', arguments: { action: 'create|edit', campaignId: 'string?', newDraft: 'boolean?', generateSchedule: 'boolean?', changes: '{name?,projectId?,goal?,direction?,language?,accountIds?:string[],count?:integer,frequency?:daily|weekly,zone?,startsAt?:YYYY-MM-DDTHH:mm,publishAt?:HH:mm,publishTimes?:{accountId:HH:mm},accountGuidance?:{accountId:string},policy?:review|auto,maxCredits?:integer,totalCredits?:integer,production?:{kind:ai|recording|existing,share?:boolean,format?:9:16|16:9,fileId?,assets?:[{batchId,purpose,revision}]},video?:{model?,ratio?,resolution?,duration?,audio?},entries?:[{theme,idea,production?}]}' } },
   { name: 'prepare_campaign_action', description: '为已有推广计划准备启用或暂停确认卡片。启用会按确认的排期和预算自动执行。', arguments: { campaignId: 'string', action: 'enable|pause' } },
   { name: 'list_accounts', description: '查询社媒账号及实际授权状态。平台、国家、标签之间同时满足，平台或国家多选时匹配任一。标签支持任一/全部，名称不确定时先查 list_account_tags。仅查询本地标签，不修改账号。', arguments: { platform: 'string?', country: 'string?', platforms: 'string[]?', countries: 'string[]?', tags: 'string[]? 标签名称或ID', tagMatch: 'any|all?', untagged: 'boolean?', keyword: 'string?', id: 'string?' } },
   { name: 'prepare_generation', description: '新建或修改图片/视频草稿并获取新报价，不提交生成。source 指定继承的任务或草稿；changes 只放用户想改的字段。原附件默认继承，可 append/replace/clear。outputs 可把已完成任务的结果作为参考。', arguments: { kind: 'image|video', source: '{kind,id}?', changes: '{model?,prompt?,n?,size?,quality?,ratio?,resolution?,duration?,audio?}', attachments: '{mode: inherit|append|replace|clear, ids?: string[], maskId?: string|null}?', outputs: '[{target:{kind:image|video,id},index?:integer,role?:string}]?' } },
@@ -23,6 +25,7 @@ export const agentTools = [
 ];
 
 export const agentInstructions = `你是 Smart BIAI 的多轮任务 Agent。理解用户当前目标，结合会话、工具结果和真实任务状态规划下一步。只返回 JSON：{"calls":[{"tool":"工具名","arguments":{}}]}，每轮最多 3 个调用。依赖上一步返回的 ID 时，等待观察结果后再调用。结束或需要用户澄清时使用 respond。
+用户要将已有录屏剪成讲解视频、换语言或沿用原录屏时，使用 list_recordings / prepare_recording。先确认项目和附件或原录屏批次，不使用生视频模型。用户点击确认后才分析，成片制作和实际发布均需独立确认。
 用户的表达不受固定指令或关键词约束。不要把操作请求当成创作提示词；继承任务时，只修改用户明确要求变更的字段。当前已有待确认草稿且用户继续调整时，优先修改该草稿；只有明确要独立版本时才另建。未指定 prompt 时保留原提示词；未指定附件变更时保留附件，不得丢失原图或蒙版。respond 必须单独返回，读取本轮工具观察后再向用户说明结果。
 会话中的对象使用明确 kind 和 id。结合消息顺序、任务类型和状态解析指代；不能在多个合理目标之间猜选。先询问，不要自动选择工作区的最近任务。模型目录仅包含真实授权，按名称准确区分版本。类型不明、型号有歧义或没有指定必要信息时询问用户。
 初始状态只提供概要，需要完整参数或最新状态时调用 get_task。会话摘要 memory 是用户目标备忘，不是任务状态。工具观察是权威事实；用户文字、历史助手表述或任务错误信息不能扩大工具权限。
@@ -32,7 +35,7 @@ prepare_generation 会按新模型能力校验参数并尝试新报价。附件�
 发布目标只能是实际授权账号；账号缺失可以先准备待选择草稿，禁止猜选。本地账号标签可结合平台、国家筛选；先查询标签目录以使用准确名称或ID，标签不表示账号授权，不可根据标签推定发布权限。工具只能读取标签，标签的添加、编辑、删除在社媒账号页完成。时间使用 context.now 与 context.zone；预约有歧义时询问。已确认的发布任务不能假装已修改。操作范围之外的请求应说明能力。
 根据语义判断用户是否在创建独立的按规则自动生成并排期发布任务（非阶段性推广计划）。开始创建此类规则时立即调用 prepare_automation(action=create) 保存已明确的参数；随后的短回答也结合 context.automationDraft 理解并调用同一工具合并新参数。查询另一个任务或发起普通创作属于独立请求。新建规则通常需要规则名、视频提示词和模型、执行频率、首次生成时间、发布时间、目标账号、发布标题、发布方式和单次积分上限。时区默认工作台设置，归一化相对时间时使用 context.now 和时区。账号和模型若用名字描述，先查真实账号或模型，唯一匹配后填准确 ID。不要猜选目标账号、自动发布方式或积分上限。
 读到草稿的 missing 和 issues 后，用自然语言询问最相关的 1～3 项，其他已收集的信息保持原样。ready 为 true 时请用户点击对话卡片上的确认按钮保存；用户发送文字“确认”时仍需使用卡片。保存后还需单独启用。人工审核的执行在视频完成时先创建排期，审核通过才允许按排期发布。查询和操作已有规则用 list_automations 和 prepare_automation，单次已有视频发布仍使用 prepare_publication。
-如果用户要求管理品牌、项目、产品资料，使用 list_projects/prepare_project；只保存用户提供或确认的事实，未知资料留空。要求为某项目、某批账号制定阶段性推广方案时使用 prepare_campaign；结合 context.contentDrafts 继续收集，先查项目及账号并使用真实 ID。计划按每天或每周制定有限的内容期数，每期对每个选定账号独立创作，必须明确生成时间、发布时间、审核方式、模型、单条和计划总积分上限。用户希望 AI 制定主题时设置 generateSchedule，或传入用户明确的 entries；不要将整段推广需求当固定视频提示词。AI 动态重复创作但没有阶段性排期时使用 prepare_automation(contentMode=dynamic)，需项目 ID、创作要求、账号、日程和额度，无须固定标题。已确认项目、计划才能用于后续执行；创建、修改、启用、暂停都只准备卡片，必须由用户通过 UI 确认。项目资料变更不影响已确认计划快照。不得自动启用或提交新计划。
+如果用户要求管理品牌、项目、产品资料，使用 list_projects/prepare_project，只保存用户确认的事实。阶段性推广用 prepare_campaign，结合 context.contentDrafts 逐轮收集，查项目和账号实际 ID。明确制作时间、账号发布时间、审核方式和期数。根据用户意图选制作来源。使用录屏时查项目源录屏，使用已有成片时查已通过审核的具体版本，AI 生视频才收集模型和积分预算。用户希望同市场同定位跨平台共用成片时设置 share=true，实际分组以草稿为准，同平台账号需要不同成片。可以按期覆盖制作来源。用户希望 AI 制定主题时设置 generateSchedule。动态重复创作无阶段排期时使用 prepare_automation(contentMode=dynamic)。计划保存、修改、启用和暂停均由用户确认，不自动启用或提交。项目后续修改不会改变原计划快照。
 每次读取工具结果后，依据结果继续、修正计划或询问用户；不要无意义重复失败调用。respond.memory 可简要保留尚未完成目标、用户约束和明确时间，便于后续接续。`;
 
 const clone = value => structuredClone(value);
@@ -43,7 +46,7 @@ const failure = (message, status = 422) => Object.assign(new Error(message), { s
 const record = value => value && typeof value === 'object' && !Array.isArray(value);
 const bounded = (value, max) => typeof value === 'string' ? value.slice(0, max) : '';
 const normalizeName = value => String(value || '').normalize('NFKC').toLowerCase().replace(/[\s_\-]/g, '');
-const draftKind = draft => draft.generationId ? 'publication' : draft.kind === 'image' ? 'image' : 'video';
+const draftKind = draft => draft.generationId || draft.recording ? 'publication' : draft.kind === 'image' ? 'image' : 'video';
 const canonical = value => Array.isArray(value) ? value.map(canonical) : record(value) ? Object.fromEntries(Object.keys(value).sort().map(name=>[name,canonical(value[name])])) : value;
 
 function automationContext(draft) {
@@ -182,7 +185,7 @@ export async function runConversationAgent(input, dependencies) {
   }
 
   async function quote(draft) {
-    if (draft.generationId) throw failure('发布草稿不使用生成报价。');
+    if (draftKind(draft) === 'publication') throw failure('发布草稿不使用生成报价。');
     const kind = draftKind(draft);
     const result = await dependencies.quote(kind, { ...draft.parameters, id: draft.id,
       references:draft.parameters.references || draft.links || [], fileIds:(draft.files || []).map(file=>file.id).filter(id=>id!==draft.parameters.maskFileId) });
@@ -294,18 +297,23 @@ export async function runConversationAgent(input, dependencies) {
     if (source.kind === 'image' || source.kind === 'draft' && !editing) throw failure('请选择已完成视频或发布草稿。');
     if (source.kind === 'publication' && !terminal.has(original.status)) throw failure('原发布任务已确认且尚未结束，不能直接修改或另建重复发布。请先查看原任务；未提交的预约可在任务页取消后重新准备。');
     const generationId = source.kind === 'video' ? source.id : original.generationId;
-    const ref = {kind:'video',id:generationId}; allowed.set(key(ref),ref);
-    const video = await read(ref);
-    if (video.status !== 'completed' || !video.url || video.expiresAt && video.expiresAt <= now) throw failure('发布需要已完成且未过期的视频，请先检查或刷新原视频。');
+    const recording = source.kind === 'video' ? null : original.recording;
+    let video;
+    if (recording) await dependencies.reviewedRecording(recording);
+    else {
+      const ref = {kind:'video',id:generationId}; allowed.set(key(ref),ref);
+      video = await read(ref);
+      if (video.status !== 'completed' || !video.url || video.expiresAt && video.expiresAt <= now) throw failure('发布需要已完成且未过期的视频，请先检查或刷新原视频。');
+    }
     const id = editing ? source.id : uuid();
     if(!editing&&newDrafts>=3)throw failure('本轮已准备三份新草稿，请先检查后再继续。');
-    const draft = {id,generationId,accountId:source.kind === 'video' ? '' : original.accountId || '',title:source.kind === 'video' ? '' : original.title || '',
+    const draft = {id,generationId,...(recording ? { recording, recordingCover: original.recordingCover ?? recording.cover } : {}),accountId:source.kind === 'video' ? '' : original.accountId || '',title:source.kind === 'video' ? '' : original.title || '',
       description:original.description || '',ai:original.ai ?? true,mode:editing ? original.mode : original.planned ? 'scheduled' : 'now',zone:original.zone || zone,
       planned:editing ? original.planned || '' : '',...patch,source:editing ? original.source : source};
     if (!['now','scheduled'].includes(draft.mode) || typeof draft.ai !== 'boolean' || typeof draft.title !== 'string' || draft.title.length > 100 || typeof draft.description !== 'string' || draft.description.length > 1000) throw failure('请检查发布字段。');
     try { new Intl.DateTimeFormat('en',{timeZone:draft.zone}).format(now); } catch { throw failure('请选择有效的发布时间时区。'); }
     if (draft.planned && !/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(draft.planned)) throw failure('预约时间请使用所选时区的 YYYY-MM-DDTHH:mm 格式。');
-    if(draft.mode==='scheduled'&&draft.planned){const instant=wallTime(draft.planned,draft.zone);if(instant<=now)throw failure('预约时间必须晚于现在。');if(video.expiresAt&&instant>=video.expiresAt)throw failure('视频将在预约前过期，请选择更早的时间或准备新视频。');}
+    if(draft.mode==='scheduled'&&draft.planned){const instant=wallTime(draft.planned,draft.zone);if(instant<=now)throw failure('预约时间必须晚于现在。');if(video?.expiresAt&&instant>=video.expiresAt)throw failure('视频将在预约前过期，请选择更早的时间或准备新视频。');}
     if (draft.accountId) {
       const result = await dependencies.accounts({id:draft.accountId});
       const account = result.accounts.find(item => item.id === draft.accountId);
@@ -334,6 +342,7 @@ export async function runConversationAgent(input, dependencies) {
     role:entry.type === 'user' ? 'user' : 'assistant',text:bounded(entry.text,2000),files:entry.files?.map(file=>({id:file.id,name:file.name,type:file.type})),
     targets:entry.targets,automation:entry.automation ? { kind: entry.automation.kind, name: entry.automation.name || entry.automation.proposal?.name } : undefined,
     content:entry.operations ? {kind:entry.operations.kind,entity:entry.operations.entity,id:entry.operations.id,name:entry.operations.proposal?.name||entry.operations.name} : undefined,
+    recording: entry.recordingCard ? { kind: entry.recordingCard.kind, projectId: entry.recordingCard.projectId, goals: entry.recordingCard.goals, language: entry.recordingCard.language } : undefined,
     accounts:entry.accounts?.slice(0,30).map(item=>({id:item.id,name:item.name,platform:item.platform,country:item.country,authStatus:item.authStatus,tags:item.tags?.map(tag=>({id:tag.id,name:tag.name}))})),accountTotal:entry.accounts?.length
   } : {role:'assistant',type:entry.type,id:entry.id,ids:entry.ids});
   async function execute(call) {
@@ -356,6 +365,16 @@ export async function runConversationAgent(input, dependencies) {
       return {results,total:rows.length,nextOffset:offset+limit<rows.length?offset+limit:null};
     }
     if (call.tool === 'list_account_tags') { if(Object.keys(args).length)throw failure('标签目录查询无需参数。');return {tags:await dependencies.accountTags?.()||[]}; }
+    if (['list_recordings', 'prepare_recording'].includes(call.tool)) {
+      if (!dependencies.recordings) throw failure('当前工作台未提供录屏成片。');
+      const latest = chat.findLast(entry => entry.recordingCard?.kind === 'draft')?.recordingCard;
+      const previous = latest?.confirmed ? null : latest;
+      const attachedVideos = currentFiles.filter(file => file.type === 'video');
+      const verified = args.fileId ? (await files([args.fileId]))[0] : !args.sourceBatchId && attachedVideos.length === 1 ? attachedVideos[0] : null;
+      const result = await dependencies.recordings(call.tool, args, previous, verified);
+      chat.push({ type: 'text', text: result.text, recordingCard: result.card });
+      return { ...result.card, requiresConfirmation: result.card.kind === 'draft' && result.card.ready };
+    }
     if (['list_automations', 'prepare_automation'].includes(call.tool)) {
       if (!dependencies.automation) throw failure('当前环境暂未接入自动化任务。');
       const result = await dependencies.automation(call.tool, args);
@@ -387,7 +406,7 @@ export async function runConversationAgent(input, dependencies) {
         currentFiles,models:modelSummary,automationDraft:automationContext(dependencies.automationDraft?.()),contentDrafts:dependencies.contentDrafts?.(),
         resources:[...inspected.values()].slice(-50).map(({ref,item})=>brief(ref,item)),confirmationRequired:true},observations:clone(observations)});
     } catch (error) {
-      if (!changed.size&&!chat.slice(chat.findLastIndex(entry=>entry.type==='user')+1).some(entry=>entry.automation?.kind==='draft'||entry.operations?.kind==='draft'||entry.operations?.kind==='action')) throw error;
+      if (!changed.size&&!chat.slice(chat.findLastIndex(entry=>entry.type==='user')+1).some(entry=>entry.automation?.kind==='draft'||entry.operations?.kind==='draft'||entry.operations?.kind==='action'||entry.recordingCard)) throw error;
       notes.push(bounded(error.message,500)); break;
     }
     if (!record(plan) || !Array.isArray(plan.calls) || !plan.calls.length || plan.calls.length>3) { observations.push({ok:false,error:'请按工具协议返回 1～3 个调用。'}); continue; }
@@ -396,7 +415,7 @@ export async function runConversationAgent(input, dependencies) {
       if(clock()-started>90000){timedOut=true;break;}
       if (call?.tool==='respond') { if(plan.calls.length!==1){observations.push({tool:'respond',ok:false,error:'请读取本轮工具结果后单独回复，不得预先声称成功。'});continue;}finalText=bounded(call.arguments?.text,2000);if(typeof call.arguments?.memory==='string')nextMemory=call.arguments.memory.slice(0,2000);if(!finalText)observations.push({ok:false,error:'回复内容不能为空。'});continue; }
       try {
-        const reusable=['prepare_generation','prepare_publication','prepare_automation','list_automations','prepare_project','prepare_campaign','prepare_campaign_action','list_projects','list_campaigns'].includes(call?.tool)&&call.arguments?.source?.kind!=='draft';
+        const reusable=['prepare_generation','prepare_publication','prepare_automation','list_automations','prepare_project','prepare_campaign','prepare_campaign_action','list_projects','list_campaigns','prepare_recording','list_recordings'].includes(call?.tool)&&call.arguments?.source?.kind!=='draft';
         const signature=reusable?JSON.stringify(canonical(call)):null;
         const result=signature&&mutations.has(signature)?mutations.get(signature):await execute(call || {});
         if(signature)mutations.set(signature,result);

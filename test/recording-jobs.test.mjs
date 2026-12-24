@@ -135,3 +135,40 @@ test('an unrecognized recording can start a custom clip and render a single conf
   assert.deepEqual(jobs.edit('live', id, purpose).shots, shots);
   assert.deepEqual(renders, [{ purpose, revision: 1 }]);
 });
+
+test('a review is scoped to its rendered revision and an approved source remains pinned when redone', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const jobs = createRecordingJobs(db, {
+    directory: tmpdir(), project: (_mode, id) => ({ id, revision: 3, facts: 'Publish only after approval.' }),
+    file: async id => ({ id, name: 'recording.mp4' }),
+    analyze: async (_file, _folder, { project }) => {
+      assert.equal(project.revision, 3);
+      return { duration: 35, steps: [{ id: 'segment-1', start: 2, end: 8, label: 'Review a draft' }], drafts: [{ title: 'Review a draft', format: '16:9', shots: [{ start: 2, end: 8, text: 'Review the draft.' }] }] };
+    },
+    render: async (_source, _analysis, _purpose, _revision, _workdir, _mode, _edits, _manual, _previous, spec) =>
+      ({ title: spec.title, shots: spec.shots, duration: 6, quality: { decoded: true } })
+  });
+  const batchId = randomUUID();
+  await jobs.create('mock', { id: batchId, fileId: randomUUID(), projectId: randomUUID(), language: 'en' });
+  await jobs.tick();
+  const { purpose, draftRevision } = jobs.get('mock', batchId).clips[0];
+  jobs.confirm('mock', batchId, [{ purpose, revision: draftRevision }]);
+  await jobs.tick();
+  const source = { batchId, purpose, revision: 1 };
+  const scores = { accuracy: 2, purpose: 2, alignment: 2, readability: 1, pace: 2 };
+  assert.throws(() => jobs.approved('mock', source, true), { status: 409 });
+  assert.throws(() => jobs.review('mock', batchId, purpose, { revision: 1, status: 'approved', scores, blocker: true }), { status: 422 });
+  jobs.review('mock', batchId, purpose, { revision: 1, status: 'approved', scores, blocker: false, notes: '=unsafe CSV value', cost: .32 });
+  assert.equal(jobs.approved('mock', source, true).title, 'Review a draft');
+  assert.match(jobs.reviewSheet('mock', batchId), /'=unsafe CSV value/);
+  assert.throws(() => jobs.approved('live', source), { status: 404 });
+  jobs.redo('mock', batchId, purpose, 1);
+  await jobs.tick();
+  assert.equal(jobs.report('mock', batchId, purpose, 1).shots[0].evidence[0].id, 'segment-1');
+  assert.equal(jobs.report('mock', batchId, purpose, 1).review.total, 9);
+  assert.equal(jobs.report('mock', batchId, purpose, 2).review, null);
+  assert.throws(() => jobs.approved('mock', source, true), { status: 409 });
+  assert.ok(jobs.approved('mock', source));
+  assert.throws(() => jobs.approved('mock', { ...source, revision: 2 }), { status: 409 });
+});

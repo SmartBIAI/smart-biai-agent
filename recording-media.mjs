@@ -3,7 +3,9 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { defaultDoubaoSpeaker, doubaoNarration } from './doubao-tts.mjs';
+import { defaultDoubaoSpeaker, doubaoNarrationSequence } from './doubao-tts.mjs';
+import { measureNarration, planRecordingPace, scanRecordingActivity } from './recording-pacing.mjs';
+import { exportRecording, recordingCaptions } from './recording-exports.mjs';
 
 const exec = promisify(execFile);
 const titles = { introduction: '产品介绍', tutorial: '操作教程', review: '审核流程' };
@@ -39,10 +41,10 @@ function mediaError(message, status = 422) {
   return Object.assign(new Error(message), { status });
 }
 
-export async function runRecordingTool(name, args, cwd, timeout = 180_000) {
+export async function runRecordingTool(name, args, cwd, timeout = 180_000, options = {}) {
   const binary = process.env[name === 'ffmpeg' ? 'BIAI_FFMPEG' : 'BIAI_FFPROBE'] || name;
   try {
-    return await exec(binary, args, { cwd, timeout, maxBuffer: 2_000_000, windowsHide: true });
+    return await exec(binary, args, { cwd, timeout, maxBuffer: 2_000_000, windowsHide: true, ...options });
   } catch (error) {
     if (error.code === 'ENOENT') throw mediaError(`服务器未安装 ${name}，请配置后重试。`, 503);
     if (error.killed) throw mediaError('视频处理超时，请使用更短的录屏后重试。');
@@ -80,11 +82,12 @@ export function validateRecordingEdits(shots, duration, flexible = false) {
     if (!narration || narration.length > 80 || /[\u0000-\u0009\u000b-\u001f\u007f]/.test(narration)) throw mediaError(`${label}的旁白须为 1 至 80 个字符。`);
     let crop;
     if (flexible && focus != null) {
-      const { x, y, zoom } = focus;
+      const { x, y, zoom, fitWidth } = focus;
       if (![x, y, zoom].every(Number.isFinite) || x < 0 || x > 100 || y < 0 || y > 100 || zoom < 1 || zoom > 4) {
         throw mediaError(`${label}的取景位置须在 0–100% 内，放大倍数须在 1–4 内。`);
       }
-      crop = { focus: { x, y, zoom } };
+      if (fitWidth != null && (!Number.isFinite(fitWidth) || fitWidth < 24 || fitWidth > 100)) throw mediaError(`${label}的横向保留比例须在 24–100% 内。`);
+      crop = { focus: { x, y, zoom, ...(fitWidth != null ? { fitWidth } : {}) } };
     }
     total += Math.min(end, duration) - start;
     return { start, end: Math.min(end, duration), text: narration, ...crop };
@@ -94,33 +97,43 @@ export function validateRecordingEdits(shots, duration, flexible = false) {
 }
 
 function manualShots(analysis, edits, manualOnly) {
-  return edits.map(({ start, end, text, focus }) => {
+  return edits.map(({ start, end, text, focus, factIds }) => {
     let kind = 'source', bestOverlap = 0;
     for (const scene of manualOnly ? [] : (analysis.scenes ?? [])) {
       const overlap = Math.min(end, scene.to) - Math.max(start, scene.from);
       if (overlap > bestOverlap) { kind = scene.kind; bestOverlap = overlap; }
     }
-    return { kind, start, text, focus, footage: end - start, seconds: end - start };
+    return { kind, start, text, focus, factIds, footage: end - start, seconds: end - start };
   });
 }
 
 function captionText(text, limit = 18) {
   // Keep user punctuation literal in ASS and wrap before the safe margins.
   const literal = text.replace(/[{}\\]/g, character => ({ '{': '｛', '}': '｝', '\\': '＼' })[character]);
+  const sizeOf = character => /^[\x20-\x7e]$|^\p{Script=Latin}$/u.test(character) ? 0.58 : 1;
   return literal.split('\n').flatMap(paragraph => {
-    const lines = [''];
+    const lines = [];
+    let line = '';
     let width = 0;
-    for (const character of paragraph) {
-      const size = /^[\x20-\x7e]$/.test(character) ? 0.58 : 1;
-      if (width + size > limit) { lines.push(''); width = 0; }
-      lines[lines.length - 1] += character;
-      width += size;
+    const wrap = () => { lines.push(line.trimEnd()); line = ''; width = 0; };
+    const tokens = paragraph.match(/[\p{Script=Latin}\p{N}]+(?:['’-][\p{Script=Latin}\p{N}]+)*|./gu) ?? [];
+    for (const token of tokens) {
+      const tokenWidth = Array.from(token).reduce((sum, character) => sum + sizeOf(character), 0);
+      if (token.length > 1 && tokenWidth <= limit && width && width + tokenWidth > limit) wrap();
+      for (const character of token) {
+        const size = sizeOf(character);
+        if (width + size > limit && (width >= limit + 1.5 || !/[。！？、，；：,.!?;:]/u.test(character))) wrap();
+        if (!line && /\s/u.test(character)) continue;
+        line += character;
+        width += size;
+      }
     }
+    lines.push(line.trimEnd());
     return lines;
   }).join('\\N');
 }
 
-function draftOverlay(draft, shots, layout, mode) {
+function draftOverlay(draft, captions, duration, layout, mode) {
   const font = (process.env.BIAI_RECORDING_FONT || (process.platform === 'win32' ? 'Microsoft YaHei' : 'Noto Sans CJK SC')).replace(/[\r\n,]/g, '');
   const wide = layout.width > layout.height;
   const style = (name, size, alignment, vertical, bold) =>
@@ -128,24 +141,20 @@ function draftOverlay(draft, shots, layout, mode) {
   const dialogue = (from, to, styleName, text, width) =>
     `Dialogue: 0,${assTime(from)},${assTime(to)},${styleName},,0,0,0,,${captionText(text, width)}`;
   const title = draft.title + (mode === 'mock' ? ' · 模拟演示' : '');
-  let cursor = 0;
-  const captions = shots.map(shot => {
-    const from = cursor;
-    cursor += shot.seconds;
-    return dialogue(from, cursor, 'Caption', shot.text, wide ? 34 : 18);
-  });
   return ['[Script Info]', 'ScriptType: v4.00+', `PlayResX: ${layout.width}`, `PlayResY: ${layout.height}`, 'WrapStyle: 2', '',
     '[V4+ Styles]', 'Format: Name,Fontname,Fontsize,PrimaryColour,SecondaryColour,OutlineColour,BackColour,Bold,Italic,Underline,StrikeOut,ScaleX,ScaleY,Spacing,Angle,BorderStyle,Outline,Shadow,Alignment,MarginL,MarginR,MarginV,Encoding',
     style('Title', wide ? 41 : 51, 8, wide ? 3 : 22, -1), style('Caption', wide ? 54 : 53, 2, wide ? 16 : 80, -1), '',
     '[Events]', 'Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text',
-    dialogue(0, Math.min(cursor, 5), 'Title', title, wide ? 48 : 19), ...captions].join('\n');
+    dialogue(0, Math.min(duration, 3), 'Title', title, wide ? 48 : 19),
+    ...captions.map(({ start, end, text }) => dialogue(start, end, 'Caption', text, wide ? 34 : 18)),
+    ...(draft.cta ? [dialogue(duration - 2, duration, 'Caption', draft.cta, wide ? 34 : 18)] : [])].join('\n');
 }
 
 function focusCrop(focus, layout) {
   if (!focus) return '';
   const ratio = layout.frameWidth / layout.frameHeight;
-  const w = `trunc(min(iw,ih*${ratio})/${focus.zoom}/2)*2`;
-  const h = `trunc(min(ih,iw/${ratio})/${focus.zoom}/2)*2`;
+  const w = `trunc(${focus.fitWidth ? `iw*${focus.fitWidth / 100}` : `min(iw,ih*${ratio})`}/${focus.zoom}/2)*2`;
+  const h = `trunc(${focus.fitWidth ? 'ih' : `min(ih,iw/${ratio})`}/${focus.zoom}/2)*2`;
   return `crop=w='${w}':h='${h}':x='max(0,min(iw-ow,iw*${focus.x / 100}-ow/2))':y='max(0,min(ih-oh,ih*${focus.y / 100}-oh/2))',`;
 }
 
@@ -183,14 +192,15 @@ function overlay(title, headline, shots, mode) {
 
 async function voice(text, path, workdir) {
   if (process.env.BIAI_RECORDING_VOICE === 'off') return false;
+  const language = /\p{Script=Han}/u.test(text) ? 'zh' : 'en';
   try {
     if (process.platform === 'win32') {
       const script = fileURLToPath(new URL('./recording-voice.ps1', import.meta.url));
       await writeFile(join(workdir, 'voice.txt'), text.replace(/\n/g, ' '), 'utf8');
-      await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', script, join(workdir, 'voice.txt'), path],
+      await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', script, join(workdir, 'voice.txt'), path, language],
         { cwd: workdir, timeout: 30_000, windowsHide: true });
     } else {
-      await exec('espeak-ng', ['-v', 'cmn', '-s', '145', '-w', path, text.replace(/\n/g, ' ')],
+      await exec('espeak-ng', ['-v', language === 'zh' ? 'cmn' : 'en', '-s', '145', '-w', path, text.replace(/\n/g, ' ')],
         { cwd: workdir, timeout: 30_000, windowsHide: true });
     }
     return true;
@@ -209,20 +219,34 @@ export async function renderRecording(file, analysis, purpose, revision, workdir
   const useDoubao = mode === 'live' && process.env.BIAI_RECORDING_VOICE !== 'off' && Boolean(narration?.key);
   const voiceConfig = useDoubao ? { ...narration, speaker: draft?.voiceId || narration.speaker || defaultDoubaoSpeaker,
     speechRate: draft?.voiceRate ?? narration.speechRate ?? 0 } : null;
+  const take = voiceConfig ? await doubaoNarrationSequence(join(workdir, '..', 'narration'), shots.map(shot => shot.text.replace(/\s+/gu, ' ')), voiceConfig) : null;
+  const totalFootage = shots.reduce((total, shot) => total + shot.footage, 0);
   let voiced = 0;
   for (const [index, shot] of shots.entries()) {
-    const audioFile = voiceConfig ? await doubaoNarration(join(workdir, '..', 'narration'), shot.text.replace(/\s+/gu, ' '), voiceConfig) : join(workdir, `voice-${index}.wav`);
-    if (useDoubao || await voice(shot.text, audioFile, workdir)) {
+    const audioFile = take?.[index] ?? join(workdir, `voice-${index}.wav`);
+    if (take || await voice(shot.text, audioFile, workdir)) {
       const audio = await recordingMetadata(audioFile);
       const duration = Number(audio.format.duration);
       if (!Number.isFinite(duration) || duration <= 0 || !audio.streams.some(stream => stream.codec_type === 'audio')) throw mediaError('旁白音频无法播放。');
-      shot.seconds = Math.max(shot.seconds, Math.ceil((duration + 0.35) * 24) / 24);
+      const measured = take ? await measureNarration(runRecordingTool, audioFile, duration) : null;
+      if (measured) shot.audioFilter = measured.filter;
+      if (measured && draft && shot.footage - measured.duration >= 0.65) {
+        const changes = await scanRecordingActivity(runRecordingTool, file, analysis.stream, shot.start, shot.footage).catch(() => null);
+        shot.playback = planRecordingPace(shot.footage, measured.duration, changes, 3 * shot.footage / totalFootage);
+      }
+      const videoLength = shot.playback ? shot.playback.reduce((total, range) => total + range.end - range.start, 0) / 24 : shot.footage;
+      const soundLength = (measured?.duration ?? duration) + (measured && draft ? 0.24 : 0.35);
+      shot.seconds = take && draft ? Math.ceil(Math.max(videoLength, soundLength) * 24) / 24 : Math.max(videoLength, Math.ceil(soundLength * 24) / 24);
       shot.audioFile = audioFile;
+      shot.audioDuration = measured?.duration ?? duration;
       voiced++;
     }
   }
 
-  const subtitles = draft ? draftOverlay(draft, shots, layout, mode) : overlay(recordingTitle(purpose), headline, shots, mode);
+  const captions = recordingCaptions(shots);
+  if (draft?.cta) shots.at(-1).seconds += 2;
+  const intendedDuration = shots.reduce((total, shot) => total + shot.seconds, 0);
+  const subtitles = draft ? draftOverlay(draft, captions, intendedDuration, layout, mode) : overlay(recordingTitle(purpose), headline, shots, mode);
   await writeFile(join(workdir, 'overlay.ass'), '\ufeff' + subtitles, 'utf8');
   const inputs = [];
   const filters = [];
@@ -241,8 +265,17 @@ export async function renderRecording(file, analysis, purpose, revision, workdir
       review: 'crop=iw*0.53:ih*0.67:iw*0.235:ih*0.165,'
     };
     const crop = draft ? focusCrop(shot.focus, layout) : analysis.wide === false ? '' : (crops[shot.kind] ?? '');
-    filters.push(`[${videoIn}:${analysis.stream}]${crop}scale=${frameWidth}:${frameHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${frameWidth}:${frameHeight}:(ow-iw)/2:(oh-ih)/2:color=0xf3effb,pad=${width}:${height}:(ow-iw)/2:${top}:color=0xf3effb,setsar=1,fps=24,tpad=stop_mode=clone:stop_duration=${shot.seconds},trim=duration=${shot.seconds},setpts=PTS-STARTPTS[v${index}]`);
-    filters.push(`[${audioIn}:a]aformat=sample_rates=48000:channel_layouts=mono,apad,atrim=duration=${shot.seconds},asetpts=PTS-STARTPTS[a${index}]`);
+    let source = `[${videoIn}:${analysis.stream}]`;
+    if (shot.playback) {
+      const parts = shot.playback.map((_, slice) => `p${index}_${slice}`);
+      filters.push(`${source}fps=24,split=${parts.length}${parts.map(part => `[${part}]`).join('')}`);
+      filters.push(...shot.playback.map(({ start, end }, slice) =>
+        `[${parts[slice]}]trim=start_frame=${start}:end_frame=${end},setpts=PTS-STARTPTS[${parts[slice]}out]`));
+      source = `[paced${index}]`;
+      filters.push(`${parts.map(part => `[${part}out]`).join('')}concat=n=${parts.length}:v=1:a=0${source}`);
+    }
+    filters.push(`${source}${crop}scale=${frameWidth}:${frameHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${frameWidth}:${frameHeight}:(ow-iw)/2:(oh-ih)/2:color=0xf3effb,pad=${width}:${height}:(ow-iw)/2:${top}:color=0xf3effb,setsar=1,fps=24,tpad=stop_mode=clone:stop_duration=${shot.seconds},trim=duration=${shot.seconds},setpts=PTS-STARTPTS[v${index}]`);
+    filters.push(`[${audioIn}:a]aformat=sample_rates=48000:channel_layouts=mono,${shot.audioFilter ?? ''}apad,atrim=duration=${shot.seconds},asetpts=PTS-STARTPTS[a${index}]`);
     streams.push(`[v${index}][a${index}]`);
   }
   if (!draft) {
@@ -258,9 +291,15 @@ export async function renderRecording(file, analysis, purpose, revision, workdir
   const output = await recordingMetadata(join(workdir, 'video.mp4'));
   const video = output.streams.find(stream => stream.codec_type === 'video');
   const duration = Number(output.format.duration);
-  if (video?.width !== width || video.height !== height || !Number.isFinite(duration) || duration < (draft ? 2.9 : 10)) throw mediaError('成片规格检查未通过。');
+  if (video?.width !== width || video.height !== height || video.codec_name !== 'h264' || video.pix_fmt !== 'yuv420p' ||
+      !output.streams.some(stream => stream.codec_type === 'audio' && stream.codec_name === 'aac') ||
+      !Number.isFinite(duration) || duration < (draft ? 2.9 : 10) || (draft && Math.abs(duration - intendedDuration) > .25)) throw mediaError('成片规格检查未通过。');
+  const quality = await exportRecording(runRecordingTool, workdir, { draft: draft ?? { title: headline || recordingTitle(purpose) }, duration, captions, voiced, shotCount: shots.length });
   return { duration, voiced, shotCount: shots.length, ...(voiced ? { voiceProvider: useDoubao ? 'doubao' : 'local' } : {}),
     ...(voiceConfig ? { voiceId: voiceConfig.speaker } : {}),
-    ...(draft ? { format: draft.format, title: draft.title } : headline ? { headline } : {}),
-    shots: shots.map(({ kind, start, footage, text, focus }) => ({ kind, start, end: start + footage, text, ...(focus ? { focus } : {}) })) };
+    ...(draft ? { format: draft.format, title: draft.title, description: draft.description || draft.goal, cta: draft.cta } : headline ? { headline } : {}),
+    exports: ['cover', 'subtitles', 'copy'], quality,
+    sourceRanges: shots.map(shot => shot.playback ? shot.playback.map(({ start, end }) => [shot.start + start / 24, Math.min(shot.start + shot.footage, shot.start + end / 24)]) : [[shot.start, shot.start + shot.footage]]),
+    shots: shots.map(({ kind, start, footage, text, focus, factIds }) => ({ kind, start, end: start + footage, text,
+      ...(focus ? { focus } : {}), ...(factIds?.length ? { factIds } : {}) })) };
 }

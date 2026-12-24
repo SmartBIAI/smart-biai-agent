@@ -14,8 +14,15 @@
 !automation.mjs
 !automation-draft.mjs
 !content-operations.mjs
+!project-intake.mjs
+!project-sources.mjs
+!project-pdf.mjs
+!campaign-production.mjs
+!campaign-usage.mjs
 !recording-jobs.mjs
 !recording-media.mjs
+!recording-pacing.mjs
+!recording-exports.mjs
 !recording-analysis.mjs
 !doubao-tts.mjs
 !voice-catalog.mjs

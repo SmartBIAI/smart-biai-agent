@@ -8,12 +8,24 @@ export function migrateLive(database) {
     attempts: 'INTEGER NOT NULL DEFAULT 0', error: 'TEXT', upstream_status: 'TEXT' };
   for (const [name, columns] of Object.entries({
     generation: { ...common, state: 'TEXT', payload: 'TEXT', link_expires: 'INTEGER' },
-    publication: { ...common, payload: 'TEXT', account_snapshot: 'TEXT', video_scope: 'TEXT' }
+    publication: { ...common, payload: 'TEXT', account_snapshot: 'TEXT', video_scope: 'TEXT', recording_source: 'TEXT',distribution_options:'TEXT',review_note:'TEXT' }
   })) {
     const existing = new Set(database.prepare(`PRAGMA table_info(${name})`).all().map(column => column.name));
     for (const [field, type] of Object.entries(columns)) {
       if (!existing.has(field)) database.exec(`ALTER TABLE ${name} ADD COLUMN ${field} ${type}`);
     }
+  }
+  const publication = database.prepare('PRAGMA table_info(publication)').all();
+  if (publication.find(column => column.name === 'generation_id')?.notnull) {
+    const columns = publication.map(column => `"${column.name.replaceAll('"', '""')}"`).join(',');
+    const schema = database.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name='publication'").get().sql;
+    database.exec('BEGIN IMMEDIATE');
+    try {
+      database.exec(`ALTER TABLE publication RENAME TO publication_with_generation;
+        ${schema.replace(/generation_id\s+TEXT\s+NOT NULL/i, 'generation_id TEXT')};
+        INSERT INTO publication (${columns}) SELECT ${columns} FROM publication_with_generation;
+        DROP TABLE publication_with_generation; COMMIT;`);
+    } catch (error) { database.exec('ROLLBACK'); throw error; }
   }
   database.exec(`CREATE TABLE IF NOT EXISTS video_quote (
     id TEXT PRIMARY KEY, scope TEXT NOT NULL, parameters TEXT NOT NULL, payload TEXT NOT NULL, credits INTEGER NOT NULL, expires INTEGER NOT NULL
@@ -28,7 +40,7 @@ function timestamp(value) {
   return null;
 }
 
-export function createLiveJobs(database, configuration, lateWindow) {
+export function createLiveJobs(database, configuration, lateWindow, recordingMedia, publicationCover=(_options,fallback)=>fallback, result) {
   const getVideo = database.prepare('SELECT * FROM generation WHERE id = ?');
   const getPublication = database.prepare('SELECT * FROM publication WHERE id = ?');
   const refreshes = new Map();
@@ -105,11 +117,12 @@ export function createLiveJobs(database, configuration, lateWindow) {
   }
 
   function savePublication(row, status, pollAt = 0, error = null, task = null) {
-    database.prepare(`UPDATE publication SET status = ?, poll_at = ?, error = ?, updated = ?,
+    const changed=database.prepare(`UPDATE publication SET status = ?, poll_at = ?, error = ?, updated = ?,
       source_id = ?, material_id = ?, upstream_status = ?, payload = CASE WHEN ? THEN NULL ELSE payload END
-      WHERE id = ? AND status NOT IN ('canceled','missed')`).run(status, pollAt, error, Date.now(),
+      WHERE id = ? AND status NOT IN ('canceled','missed','superseded')`).run(status, pollAt, error, Date.now(),
       task?.id ?? row.source_id, task?.videoId ? String(task.videoId) : row.material_id,
       task ? String(task.status ?? '') : row.upstream_status, Number(Boolean(task?.id) || status === 'failed'), row.id);
+    if(changed.changes&&row.status!==status&&['completed','failed','expired','missed','canceled','unknown'].includes(status))result?.(row.mode,row.id,status);
   }
 
   function publicationInfo(row, task) {
@@ -138,21 +151,23 @@ export function createLiveJobs(database, configuration, lateWindow) {
       }
       if (!row.payload) {
         if (row.planned && Date.now() - row.planned > lateWindow) { savePublication(row, 'missed'); return; }
-        const video = getVideo.get(row.generation_id);
-        if (!video || !matches(configuration('video'), row.video_scope) || video.scope !== row.video_scope) {
+        const recording = row.recording_source && JSON.parse(row.recording_source);
+        const video = recording ? null : getVideo.get(row.generation_id);
+        if (!recording && (!video || !matches(configuration('video'), row.video_scope) || video.scope !== row.video_scope)) {
           savePublication(row, row.status, Date.now() + minute, '视频密钥已更换，改回原密钥后才会继续处理。');
           return;
         }
         const { accounts } = await client.accounts({ id: row.account });
         if (!accounts[0]?.canPublish) { savePublication(row, 'failed', 0, '该账号当前无法发布，请检查授权状态和有效期。'); return; }
-        const fresh = await refreshVideo(video);
+        const fresh = recording ? await recordingMedia(row.mode, recording) : await refreshVideo(video);
         if (row.planned && Date.now() - row.planned > lateWindow) { savePublication(row, 'missed'); return; }
         if (fresh.state !== 'completed' || !fresh.url || fresh.expires && fresh.expires <= Date.now() ||
             fresh.link_expires && fresh.link_expires <= Date.now()) {
           savePublication(row, 'expired', 0, '这条视频已过期或暂时无法打开，请先预览视频。');
           return;
         }
-        const payload = client.publishBody({ ...row, cover: fresh.cover }, fresh.url);
+        const cover=await publicationCover(JSON.parse(row.distribution_options??'null'),fresh.cover);
+        const payload = client.publishBody({ ...row, cover }, fresh.url);
         const changed = database.prepare(`UPDATE publication SET payload = ?, status = 'submitting', submitted = ?, updated = ?
           WHERE id = ? AND status IN ('queued','scheduled') AND payload IS NULL`).run(payload, Date.now(), Date.now(), row.id);
         if (!changed.changes) return;

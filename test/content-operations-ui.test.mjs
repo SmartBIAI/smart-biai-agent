@@ -8,6 +8,7 @@ import {createContentControls} from '../web/content-operations.js';
 import {createAutomationControls} from '../web/automation.js';
 import {createContentOperations} from '../content-operations.mjs';
 import {createAutomation} from '../automation.mjs';
+import {createProjectIntake,projectTemplates} from '../project-intake.mjs';
 import {models,videoParameters} from '../generation-models.js';
 
 async function until(check){for(let i=0;i<100;i++){const result=check();if(result)return result;await wait(15);}throw Error('UI timeout');}
@@ -21,12 +22,15 @@ test('project and campaign screens upload source material, select multiple accou
   const now=()=>Date.parse('2026-12-10T08:00:00Z');
   const automation=createAutomation(db,{now,connection:()=>['mock'],parameters:async v=>videoParameters(v,models,true),account,video:()=>null,publication:()=>null});
   const operations=createContentOperations(db,{now,automation,models:async()=>models,account,file:async id=>uploaded.get(id),aiScope:()=> 'mock',suggest:async(mode,{count})=>Array.from({length:count},(_,i)=>({theme:`内容 ${i+1}`,idea:`创意 ${i+1}`}))});
-  const request=async(path,body)=>{calls.push({path,body});if(path==='projects')return operations.projects('mock');if(path==='campaigns')return operations.campaigns('mock');if(path.startsWith('campaigns/')&&body===undefined)return operations.campaign('mock',path.split('/')[1]);if(path==='projects/save')return operations.saveProject('mock',body);if(path==='campaigns/suggest')return {entries:await operations.suggest('mock',body)};if(path==='campaigns/save')return operations.saveCampaign('mock',body);if(path==='campaigns/manage')return operations.manageCampaign('mock',body);throw Error(path);};
+  const request=async(path,body)=>{calls.push({path,body});if(path==='projects/templates')return projectTemplates;if(path==='projects')return operations.projects('mock');if(path==='campaigns')return operations.campaigns('mock');if(path.startsWith('campaigns/')&&body===undefined)return operations.campaign('mock',path.split('/')[1]);if(path==='projects/save')return operations.saveProject('mock',body);if(path==='campaigns/suggest')return {entries:await operations.suggest('mock',body)};if(path==='campaigns/save')return operations.saveCampaign('mock',body);if(path==='campaigns/manage')return operations.manageCampaign('mock',body);throw Error(path);};
   let page='projects';const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
   const controls=createContentControls({document,main,context:()=>({page,mode:'mock',accounts,models,zone:'UTC',mayPublish:a=>a.authStatus===20}),request,notify:()=>{},escape,upload:async input=>{const item={id:file,name:input.name,type:'image'};uploaded.set(file,item);return item;}});
   const route=()=>{const [name,id]=window.location.hash.slice(1).split('/');page=name;controls.render(name,id);};window.addEventListener('hashchange',route);route();
   await until(()=>main.textContent.includes('还没有项目'));
-  main.querySelector('[data-content-action="new"]').click();let form=document.querySelector('[data-content-form="project"]');
+  main.querySelector('[data-content-action="new"]').click();
+  await until(()=>document.querySelector('[data-content-form="intake"]'));
+  dialogButton('manual-project').click();
+  let form=document.querySelector('[data-content-form="project"]');
   form.elements.name.value='儿童洗护用品';form.elements.facts.value='产品材质由资料确定';form.elements.sellingPoints.value='方便清理';
   const upload=form.elements.referenceUpload;Object.defineProperty(upload,'files',{value:[new window.File(['ref'],'ref.jpg',{type:'image/jpeg'})]});upload.dispatchEvent(new window.Event('change',{bubbles:true}));
   await until(()=>document.querySelector('[data-project-files]').textContent.includes('ref.jpg'));
@@ -47,6 +51,42 @@ test('project and campaign screens upload source material, select multiple accou
   main.querySelector('[data-content-action="enable"]').click();form=await until(()=>document.querySelector('[data-content-form="manage"]'));assert.equal(operations.campaigns('mock')[0].enabled,false);form.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));await until(()=>main.querySelector('[data-content-action="pause"]'));
   assert.equal(operations.campaigns('mock')[0].enabled,true);
   function dialogButton(action){return document.querySelector(`dialog [data-content-action="${action}"]`);}
+});
+
+test('a newly imported project keeps unresolved fields and quoted source evidence after confirmation',async t=>{
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  const window=new JSDOM('<main></main>',{url:'https://example.com/#projects'}).window;
+  const {document}=window,main=document.querySelector('main');
+  t.after(()=>window.close());
+  window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+  window.HTMLDialogElement.prototype.close=function(){this.open=false;};
+  const operations=createContentOperations(db,{automation:{},applyIntake:(...args)=>intake.apply(...args)});
+  const intake=createProjectIntake(db,{project:operations.project});
+  const request=async(path,body)=>{
+    if(path==='projects')return operations.projects('mock');
+    if(path==='campaigns')return [];
+    if(path==='projects/templates')return projectTemplates;
+    if(path==='projects/analyze')return intake.analyze('mock',body);
+    if(path==='projects/save')return operations.saveProject('mock',body);
+    throw Error(path);
+  };
+  const controls=createContentControls({document,main,context:()=>({page:'projects',mode:'mock'}),request,escape:value=>String(value??''),notify:()=>{}});
+  const route=()=>controls.render('projects',window.location.hash.split('/')[1]);
+  route();window.addEventListener('hashchange',route);
+  main.querySelector('[data-content-action="new"]').click();
+  const source=await until(()=>document.querySelector('[data-content-form="intake"]'));
+  source.elements.industry.value='software';
+  source.elements.notes.value='项目名称：软件示例\n产品或服务介绍：管理多个项目和账号';
+  source.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
+  const review=await until(()=>document.querySelector('[data-content-form="intake-review"]'));
+  assert.equal(operations.projects('mock').length,0);
+  assert.match(review.textContent,/待补充：目标用户、已上线功能/);
+  review.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
+  const project=await until(()=>operations.projects('mock')[0]);
+  assert.equal(project.facts,'管理多个项目和账号');
+  assert.equal(project.intake.fields.find(item=>item.key==='facts').evidence[0].quote,project.facts);
+  assert.equal(project.intake.fields.find(item=>item.key==='audience').status,'missing');
+  await until(()=>main.textContent.includes('整理后的项目资料'));
 });
 
 test('automation form preserves the fixed mode and configures dynamic project-backed rules without a fixed prompt or title',async t=>{
