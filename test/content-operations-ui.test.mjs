@@ -13,6 +13,35 @@ import {models,videoParameters} from '../generation-models.js';
 
 async function until(check){for(let i=0;i<100;i++){const result=check();if(result)return result;await wait(15);}throw Error('UI timeout');}
 
+test('Agent confirmation cards show field evidence and the actual campaign schedule',t=>{
+  const {window}=new JSDOM('<main></main>');
+  t.after(()=>window.close());
+  const {document}=window,main=document.querySelector('main');
+  const account={id:'101',name:'品牌主页',platform:'YouTube'};
+  const controls=createContentControls({document,main,escape:String,context:()=>({accounts:[account]})});
+  main.innerHTML=controls.renderAgentCard({kind:'intake',entity:'project',action:'append',ready:true,name:'陶瓷杯',
+    fields:[{key:'facts',label:'产品介绍',value:'加宽杯柄',before:'陶瓷杯',status:'check',max:8000,selected:false,
+      evidence:[{sourceName:'product.txt',quote:'宽杯柄尺寸 3 厘米'}]}]},2,true);
+  const field=main.querySelector('[data-agent-intake-field="facts"]');
+  assert.match(field.textContent,/宽杯柄尺寸 3 厘米/);
+  assert.equal(field.querySelector('input').checked,false);
+  assert.equal(field.querySelector('textarea').value,'加宽杯柄');
+  const asset={batchId:'batch',purpose:'tutorial',revision:2};
+  main.innerHTML=controls.renderAgentCard({kind:'draft',entity:'campaign',action:'edit',ready:true,accounts:[account],
+    proposal:{name:'首发',zone:'UTC',policy:'review',accountIds:[account.id],production:{kind:'existing'},entries:[
+      {theme:'新手操作',idea:'演示开箱',copyByAccount:{101:{title:'新手开箱'}}}]},
+    productions:[[{kind:'existing',accounts:[account],format:'9:16',language:'en',asset}]],
+    versions:[{reference:asset,label:'开箱教程 · 第 2 版'}],schedule:[{startsAt:'2028-04-07T14:00',
+      releases:[{accountId:account.id,valid:true,publishLocal:'2028-04-07T18:35'}]}],
+    topicPreviews:[{101:{fixed:['Ceramic'],mode:'fixed',title:'新手开箱'}}],warnings:['核对平台画幅']},3,true);
+  assert.match(main.textContent,/开箱教程 · 第 2 版/);
+  assert.match(main.textContent,/2028-04-07 18:35/);
+  assert.match(main.textContent,/#Ceramic/);
+  assert.match(main.textContent,/核对平台画幅/);
+  assert.equal(main.querySelector('[data-content-action="plan-field"]'),null);
+  assert.equal(main.querySelector('[data-action="content-confirm"]').dataset.id,'3');
+});
+
 test('project materials share type-specific previews in project details and the edit dialog',async t=>{
   const {window}=new JSDOM('<main></main>',{url:'http://localhost/agent/#projects/project'});
   t.after(()=>window.close());
@@ -53,7 +82,7 @@ test('project materials share type-specific previews in project details and the 
   assert.equal(preview.querySelector('[data-asset-fallback]').hidden,false);
   preview.close();
   editor.querySelector('[data-content-action="remove-source"]').click();
-  assert.match(editor.querySelector('[data-source-files]').textContent,/暂未添加源录屏/);
+  assert.match(editor.querySelector('[data-source-files]').textContent,/暂未添加源视频/);
   assert.equal(project.recordings.length,1);
   assert.deepEqual(calls,['projects','campaigns']);
 });
@@ -98,6 +127,46 @@ test('campaign periods group shared productions and submit only accounts confirm
   form.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
   await until(()=>approvals.length);
   assert.deepEqual(approvals,[{id:'plan',productionId:'shared',items:[{id:'run-b',publicationId:'release-b'}]}]);
+});
+
+test('the final failed period still offers batch regeneration with a preview before confirmation',async t=>{
+  const {window}=new JSDOM('<main></main>',{url:'http://localhost/#campaigns/plan'});
+  t.after(()=>window.close());
+  const {document}=window,main=document.querySelector('main');
+  window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+  window.HTMLDialogElement.prototype.close=function(){this.open=false;};
+  const accounts=[{id:'101',name:'品牌主号'},{id:'102',name:'教程频道'}];
+  const rules=accounts.map(account=>({id:'rule-'+account.id,day:1,accountId:account.id,zone:'UTC'}));
+  const runs=rules.map(rule=>({id:'run-'+rule.accountId,ruleId:rule.id,accountId:rule.accountId,recoverGeneration:'regenerate',
+    status:'failed',error:'视频生成失败',day:1,theme:'功能演示',publishAt:Date.parse('2026-12-10T17:00Z'),zone:'UTC'}));
+  const plan={id:'plan',revision:1,name:'功能上新',projectId:'project',projectName:'品牌',projectRevision:1,state:'finished',count:1,
+    totalSlots:2,zone:'UTC',maxCredits:15,totalCredits:50,reservedCredits:24,entries:[{theme:'功能演示',idea:'展示设置'}],accountIds:accounts.map(a=>a.id),rules,runs};
+  const submissions=[];
+  const controls=createContentControls({document,main,escape:String,notify(){},formatDate:time=>new Date(time).toISOString(),
+    context:()=>({page:'campaigns',mode:'mock',accounts,models:[],mayPublish:()=>true}),request:async(path,body)=>{
+      if(path==='projects')return [{id:'project',name:'品牌'}];
+      if(path==='campaigns')return [plan];
+      if(path==='campaigns/plan')return plan;
+      submissions.push({path,body});
+      if(path==='campaigns/budget-preview')return {before:{maxCredits:15,totalCredits:50},limits:{maxCredits:15,totalCredits:50},
+        reserved:24,credits:24,issues:[],token:'confirmed-quote',items:runs.map(item=>({...item,groupId:item.id,publishAt:Date.parse(body.planned+'Z'),policy:'review',credits:12}))};
+      if(path==='campaigns/budget')return {};
+      throw Error(path);
+    }});
+  controls.render('campaigns','plan');
+  const retry=await until(()=>main.querySelector('[data-content-action="retry-period"]'));
+  assert.match(main.textContent,/排期已结束/);
+  retry.click();
+  const dialog=document.querySelector('dialog[open]');
+  assert.equal(dialog.querySelectorAll('[name="runIds"]:checked').length,2);
+  dialog.querySelector('[name="planned"]').value='2026-12-27T18:00';
+  const submit=()=>dialog.querySelector('form').dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
+  submit();
+  await until(()=>dialog.textContent.includes('确认预算与重试范围'));
+  assert.deepEqual(submissions,[{path:'campaigns/budget-preview',body:{id:'plan',revision:1,maxCredits:15,totalCredits:50,runIds:runs.map(run=>run.id),planned:'2026-12-27T18:00'}}]);
+  submit();
+  await until(()=>!dialog.open);
+  assert.deepEqual(submissions[1],{path:'campaigns/budget',body:{id:'plan',token:'confirmed-quote'}});
 });
 
 test('project and campaign screens upload source material, select multiple accounts, draft AI topics and confirm the plan before enabling',async t=>{
@@ -163,8 +232,8 @@ test('a newly imported project keeps unresolved fields and quoted source evidenc
   t.after(()=>window.close());
   window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
   window.HTMLDialogElement.prototype.close=function(){this.open=false;};
-  const documents=new Map(),analyses=[];
-  const operations=createContentOperations(db,{automation:{},applyIntake:(...args)=>intake.apply(...args)});
+  const documents=new Map(),pictures=new Map(),analyses=[];
+  const operations=createContentOperations(db,{automation:{},file:id=>pictures.get(id),applyIntake:(...args)=>intake.apply(...args)});
   const intake=createProjectIntake(db,{project:operations.project,file:id=>documents.get(id),
     document:file=>({name:file.name,text:'关键卖点：操作路径清晰'}),
     page:url=>({name:url,text:'产品版本：1.2'})});
@@ -177,13 +246,26 @@ test('a newly imported project keeps unresolved fields and quoted source evidenc
     throw Error(path);
   };
   const controls=createContentControls({document,main,context:()=>({page:'projects',mode:'mock'}),request,escape:value=>String(value??''),notify:()=>{},
-    upload:async(file,kind)=>{assert.equal(kind,'document');const item={id:randomUUID(),name:file.name,size:file.size};documents.set(item.id,item);return item;}});
+    upload:async(file,kind)=>{
+      const item={id:randomUUID(),name:file.name,size:file.size};
+      if(kind==='document')documents.set(item.id,item);
+      else pictures.set(item.id,{...item,type:'image'});
+      return item;
+    }});
   const route=()=>controls.render('projects',window.location.hash.split('/')[1]);
   route();window.addEventListener('hashchange',route);
   main.querySelector('[data-content-action="new"]').click();
   const source=await until(()=>document.querySelector('[data-content-form="intake"]'));
   source.elements.industry.value='software';
   source.elements.notes.value='项目名称：软件示例\n产品或服务介绍：管理多个项目和账号';
+  function attachPicture(form,name){
+    const input=form.elements.intakePictures;
+    assert.ok(input.accept.split(',').includes('.avif'));
+    Object.defineProperty(input,'files',{value:[new window.File(['image'],name,{type:'image/avif'})]});
+    input.dispatchEvent(new window.Event('change',{bubbles:true}));
+    return until(()=>form.querySelector('[data-intake-pictures]').textContent.includes(name));
+  }
+  await attachPicture(source,'界面截图.avif');
   source.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
   const review=await until(()=>document.querySelector('[data-content-form="intake-review"]'));
   assert.equal(operations.projects('mock').length,0);
@@ -212,6 +294,7 @@ test('a newly imported project keeps unresolved fields and quoted source evidenc
   revisedReview.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
   const project=await until(()=>operations.projects('mock')[0]);
   assert.equal(project.facts,'管理多个项目和账号');
+  assert.deepEqual(project.files.map(item=>[item.name,item.type]),[['界面截图.avif','image']]);
   assert.equal(project.intake.fields.find(item=>item.key==='facts').evidence[0].quote,project.facts);
   assert.equal(project.intake.fields.find(item=>item.key==='audience').status,'missing');
   await until(()=>main.textContent.includes('产品资料'));
@@ -219,6 +302,7 @@ test('a newly imported project keeps unresolved fields and quoted source evidenc
   main.querySelector('[data-content-action="intake"]').click();
   const append=await until(()=>document.querySelector('dialog[open] [data-content-form="intake"]'));
   assert.equal(append.elements.notes.value,'');
+  await attachPicture(append,'展示预览.avif');
   append.elements.notes.value='目标用户：跨境电商运营人员';
   append.elements.urls.value='https://example.com/product\nhttps://example.com/product';
   const upload=append.elements.intakeUpload;
@@ -247,6 +331,7 @@ test('a newly imported project keeps unresolved fields and quoted source evidenc
   assert.equal(updated.facts,project.facts);
   assert.equal(updated.audience,'跨境电商运营人员');
   assert.equal(updated.intake.sources.length,4);
+  assert.deepEqual(updated.files.map(item=>item.name),['界面截图.avif','展示预览.avif']);
   await until(()=>main.textContent.includes('跨境电商运营人员'));
   main.querySelector('[data-content-action="rework"]').click();
   const rework=await until(()=>document.querySelector('dialog[open] [data-content-form="intake"]'));
@@ -260,6 +345,16 @@ test('a newly imported project keeps unresolved fields and quoted source evidenc
   await until(()=>operations.projects('mock')[0].revision===3);
   assert.equal(operations.projects('mock')[0].intake.sources.length,4);
   assert.equal(operations.projects('mock')[0].facts,project.facts);
+  await until(()=>!document.querySelector('dialog[open]'));
+  main.querySelector('[data-content-action="intake"]').click();
+  const imagesOnly=await until(()=>document.querySelector('dialog[open] [data-content-form="intake"]'));
+  const previousAnalyses=analyses.length;
+  await attachPicture(imagesOnly,'另一个角度.avif');
+  assert.equal(imagesOnly.querySelector('[type="submit"]').textContent,'保存参考图片');
+  imagesOnly.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
+  await until(()=>operations.projects('mock')[0].revision===4);
+  assert.equal(analyses.length,previousAnalyses);
+  assert.equal(operations.projects('mock')[0].files.at(-1).name,'另一个角度.avif');
 });
 
 test('automation form preserves the fixed mode and configures dynamic project-backed rules without a fixed prompt or title',async t=>{

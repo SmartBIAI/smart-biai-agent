@@ -21,7 +21,7 @@ import { createSocialData } from './social-data.mjs';
 import { accountWorksPage, workOrders, workSources } from './account-works.mjs';
 import { createAutomation, wallTime } from './automation.mjs';
 import { automationDraftChanges, collectAutomationDraft } from './automation-draft.mjs';
-import { createContentOperations } from './content-operations.mjs';
+import { createContentOperations, planPatch } from './content-operations.mjs';
 import { distributionFields, platformCopy } from './campaign-production.mjs';
 import { createCampaignUsage } from './campaign-usage.mjs';
 import { createProjectIntake, projectTemplates } from './project-intake.mjs';
@@ -31,7 +31,7 @@ import { createVoiceCatalog, validSpeaker } from './voice-catalog.mjs';
 import { doubaoNarration, recordingVoiceStyle } from './doubao-tts.mjs';
 import { analyzeRecording, planRecordingLocally, planDraftsLocally, recordingDraftInstructions } from './recording-analysis.mjs';
 import { validateAccountFilters } from './web/account-properties.js';
-import { httpsOrigin, mediaTypes, normalizeOssRegion, ossEndpoint, ossReferenceLinks, signedLocalMedia, signedMediaPath, storagePrefix, verifyLocalMedia } from './media-storage.mjs';
+import { avifReference, httpsOrigin, isAvif, mediaTypes, normalizeOssRegion, ossEndpoint, ossReferenceLinks, signedLocalMedia, signedMediaPath, storagePrefix, verifyLocalMedia } from './media-storage.mjs';
 
 const access = webAccess(process.env);
 const appVersion = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
@@ -234,7 +234,7 @@ async function uploadFile(request, projectDocument = false) {
   const extension=extname(name).toLowerCase();
   const allowed=projectDocument?projectDocumentTypes.has(extension):Object.hasOwn(mediaTypes,extension);
   if (!name || name.length > 255 || !allowed) {
-    fail(400,projectDocument?'请选择 Word（.docx）、PDF、Markdown 或 TXT 文件。':'请选择 JPG、PNG、WebP、MP4、MOV、MP3 或 WAV 文件。');
+    fail(400,projectDocument?'请选择 Word（.docx）、PDF、Markdown 或 TXT 文件。':'请选择 JPG、PNG、WebP、AVIF、MP4、MOV、MP3 或 WAV 文件。');
   }
   const settings = projectDocument?null:storageConfiguration();
   const folder = projectDocument?resolve(directory,'project-documents'):settings.provider === 'local' ? settings.localDirectory : filesDirectory;
@@ -246,6 +246,7 @@ async function uploadFile(request, projectDocument = false) {
   try {
     await pipeline(request, createWriteStream(temporary, { flags: 'wx', mode: 0o600 }));
     if ((await stat(temporary)).size !== length) fail(400, '文件上传不完整，请重试。');
+    if (extension === '.avif') await previewImageType(temporary, name);
     await rename(temporary, path);
     database.prepare('INSERT INTO uploaded_file (id, name, size, folder) VALUES (?, ?, ?, ?)').run(id, name, length, folder === filesDirectory ? null : folder);
   } catch (error) {
@@ -256,17 +257,18 @@ async function uploadFile(request, projectDocument = false) {
 }
 
 async function previewImageType(path, name) {
+  const ext = extname(name).toLowerCase();
   const file = await open(path, 'r');
   let header;
   try {
-    const buffer = Buffer.alloc(12);
+    const buffer = Buffer.alloc(ext === '.avif' ? 4096 : 12);
     const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
     header = buffer.subarray(0, bytesRead);
   } finally { await file.close(); }
-  const ext = extname(name).toLowerCase();
   if (ext === '.png' && header.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return 'image/png';
   if (['.jpg', '.jpeg'].includes(ext) && header.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'))) return 'image/jpeg';
   if (ext === '.webp' && header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+  if (ext === '.avif' && isAvif(header)) return 'image/avif';
   fail(415, '这个文件无法预览。');
 }
 
@@ -300,6 +302,7 @@ async function sendSharedMedia(request, response, url, match) {
   if (!verifyLocalMedia(url, directory)) fail(403, '素材链接无效或已过期。');
   const file = await getUpload(match[1]);
   const extension = extname(file.name).toLowerCase();
+  if (extension === '.avif' && match[2] === '.png') return sendMediaFile(request, response, await avifReference(file), '.png');
   if (extension !== match[2] || !Object.hasOwn(mediaTypes, extension)) fail(404, '找不到这个素材。');
   return sendMediaFile(request, response, file, extension);
 }
@@ -573,10 +576,10 @@ function configureStorage(body) {
   return storageView();
 }
 
-async function attachmentReferences(ids) {
-  if (!ids.length) return [];
+async function attachmentReferences(files) {
+  if (!files.length) return [];
+  if(files.some(file=>!mediaTypes[extname(file.name).toLowerCase()]))fail(400,'项目文档可用于整理资料。请为视频或图片选择相应的参考素材。');
   const config = storageConfiguration();
-  const files = await Promise.all(ids.map(getUpload));
   if (config.provider === 'local') {
     const origin = httpsOrigin(config.publicOrigin);
     if (!origin) fail(422, '请在连接设置填写文件服务的公网 HTTPS 域名，或改用 OSS。');
@@ -597,7 +600,7 @@ async function publicationCover(distribution,fallback) {
   if(distribution?.coverMode!=='custom')return fallback;
   const file=await getUpload(distribution.coverFileId);
   await previewImageType(file.path,file.name);
-  const [reference]=await attachmentReferences([file.id]);
+  const [reference]=await attachmentReferences([file]);
   return reference.url;
 }
 
@@ -670,16 +673,19 @@ async function liveImageModels(connection = configuration('video')) {
 const imageJobs = createImageJobs(database, {
   connection: () => configuration('video'), models: liveImageModels,
   async prepareFiles(ids, model, mask = false) {
+    const files = [];
     for (const id of ids) {
       const file = await getUpload(id);
       const extension = extname(file.name).toLowerCase().slice(1);
-      const format = extension === 'jpg' ? 'jpeg' : extension;
-      if (!['png', 'jpeg', 'webp'].includes(format) || mask && format !== 'png' ||
+      const format = extension === 'avif' ? 'png' : extension === 'jpg' ? 'jpeg' : extension;
+      if (!['png', 'jpeg', 'webp'].includes(format) || mask && extension !== 'png' ||
           model.capabilities.input_formats?.length && !model.capabilities.input_formats.includes(format)) fail(400, mask ? '蒙版请使用带透明区域的 PNG 图片。' : '参考图片请使用模型支持的 PNG、JPEG 或 WebP 文件。');
-      if (file.size > (model.capabilities.image_max_mb ?? 50) * 1024 * 1024) fail(400, '参考图片超过所选模型的文件大小限制。');
-      await previewImageType(file.path, file.name);
+      const reference = extension === 'avif' ? await avifReference(file, true) : file;
+      if (reference.size > (model.capabilities.image_max_mb ?? 50) * 1024 * 1024) fail(400, '参考图片超过所选模型的文件大小限制。');
+      await previewImageType(reference.path, reference.name);
+      files.push(reference);
     }
-    return attachmentReferences(ids);
+    return attachmentReferences(files);
   }
 });
 
@@ -711,7 +717,7 @@ async function agent(body, mode) {
     validId(id);
     const file = database.prepare('SELECT name FROM uploaded_file WHERE id = ?').get(id);
     if (!file) fail(404, '找不到参考附件，请重新上传。');
-    return { type: mediaTypes[extname(file.name).toLowerCase()][0] };
+    return { type: mediaTypes[extname(file.name).toLowerCase()]?.[0] || 'document' };
   });
   if (mode === 'mock') return interpret(message);
   const history = Array.isArray(body.history) ? body.history.slice(-5).filter(item => typeof item === 'string').map(item => item.slice(0, 1000)) : [];
@@ -797,7 +803,7 @@ async function conversationAgent(body, mode) {
       models:kind=>mode==='mock'?(kind==='image'?imageModels:models):kind==='image'?liveImageModels():liveModels(),
       task:resource,
       list:kind=>kind==='image'?imageJobs.list(mode):kind==='video'?database.prepare('SELECT * FROM generation WHERE mode=? ORDER BY created DESC').all(mode).map(row=>generationView(row,mode)):database.prepare('SELECT * FROM publication WHERE mode=? ORDER BY created DESC').all(mode).map(publicationView),
-      file:async fileId=>{const file=await getUpload(fileId);return {id:file.id,name:file.name,size:file.size,type:mediaTypes[extname(file.name).toLowerCase()][0]};},
+      file:async fileId=>{const file=await getUpload(fileId);return {id:file.id,name:file.name,size:file.size,type:mediaTypes[extname(file.name).toLowerCase()]?.[0]||'document'};},
       accounts:accountQuery,
       accountTags:async()=>accountTags.snapshot(tagScope(mode)).tags,
       automationDraft: () => automationDraft,
@@ -810,8 +816,8 @@ async function conversationAgent(body, mode) {
       recordings: (tool, args, prior, attachment) => recordingAgentCard(mode, tool, args, prior, attachment),
       reviewedRecording: reference => recordingJobs.approved(mode, recordingReference(reference), true),
       operations: async (tool,args) => {
-        const result=await contentAgentCard(mode,tool,args,contentDrafts,zone,fileIds);
-        if(result.card.kind==='draft'||result.card.kind==='action')contentDrafts[result.card.entity]=result.card;
+        const result=await contentAgentCard(mode,tool,args,contentDrafts,zone,snapshot.chat,fileIds);
+        if(['draft','action','intake'].includes(result.card.kind))contentDrafts[result.card.entity]=result.card;
         return result;
       },
       quote:(kind,parameters)=>kind==='image'?imageJobs.quote(parameters,mode):estimate(parameters,mode),
@@ -860,7 +866,12 @@ async function estimate(body, mode) {
   const payload = { prompt: parameters.prompt, model: parameters.model, aspect_ratio: parameters.ratio, resolution: parameters.resolution, duration: parameters.duration };
   if (model.audio) payload.generate_audio = parameters.audio;
   if (model.lastFrame) payload.return_last_frame = true;
-  const references = [...parameters.references, ...await attachmentReferences(parameters.fileIds)];
+  const files = [];
+  for (const id of parameters.fileIds) {
+    const file = await getUpload(id);
+    files.push(/\.avif$/i.test(file.name) ? await avifReference(file, true) : file);
+  }
+  const references = [...parameters.references, ...await attachmentReferences(files)];
   validateVideoReferences(references, model, parameters.ratio);
   if (references.length) payload.references = references;
   const credits = await videoClient(connection).quote(payload);
@@ -1082,14 +1093,14 @@ async function campaignMedia(mode, content) {
     const {focus,audience,guidance}=production.accounts[0].positioning;
     const language=production.language.toLowerCase();
     const supported=language==='auto'?'auto':language.startsWith('zh')?'zh-CN':language.startsWith('en')?'en':null;
-    if(!supported)return {issue:'录屏自动制作目前支持中文或英文旁白，请更换语言或选择对应语言的已有成片。'};
+    if(!supported)return {issue:'从源视频自动制作目前支持中文或英文旁白，请更换语言或选择对应语言的已有成片。'};
     const title=theme.replace(/[|\r\n]+/gu,' ').slice(0,58);
     const detail=[focus,audience,idea,guidance,brief].filter(Boolean).join('，').replace(/[|\r\n]+/gu,' ');
     const goals=`${title} | ${detail}`.slice(0,140);
     await recordingJobs.create(mode,{id:production.id,fileId:production.fileId,projectId:project.id,goals,language:supported},{projectSnapshot:project});
     return {};
   }
-  if(batch.stage==='failed')return {issue:batch.analysisError||'录屏分析失败，请检查原片。'};
+  if(batch.stage==='failed')return {issue:batch.analysisError||'源视频分析失败，请检查原片。'};
   if(batch.stage!=='ready'||batch.clips.some(clip=>['queued','working'].includes(clip.status)))return {};
   const completed=batch.clips.filter(clip=>clip.status==='completed').sort((a,b)=>(
     (b.history[0]?.created??0)-(a.history[0]?.created??0)
@@ -1099,7 +1110,7 @@ async function campaignMedia(mode, content) {
     return media.format===production.format?{media}:{issue:'成片画幅与推广计划不一致，请调整草稿后重新制作。'};
   }
   const clip=batch.clips.find(item=>item.draftReady);
-  if(!clip)return {issue:batch.analysisError||'录屏未生成可用成片，请在录屏成片中补充选段和旁白。'};
+  if(!clip)return {issue:batch.analysisError||'未找到可用成片，请在素材成片中补充选段和旁白。'};
   const draft=recordingJobs.edit(mode,batch.id,clip.purpose);
   const selected=draft.format===production.format?clip:recordingJobs.saveDraft(mode,batch.id,clip.purpose,
     {...draft,format:production.format}).clips.find(item=>item.purpose===clip.purpose);
@@ -1114,21 +1125,21 @@ async function recordingAgentCard(mode, tool, args, prior, attachment) {
       clips: batch.clips.map(clip => ({ purpose:clip.purpose,title: clip.title, status: clip.status,
         revision:clip.revision,format:clip.format,review:clip.review?.status,
         approvedVersions:clip.history.filter(version=>version.review?.status==='approved').map(version=>version.revision) })) }));
-    return { text: batches.length ? `找到了 ${batches.length} 个录屏批次。` : '该项目还没有录屏批次。', card: { kind: 'list', projectId, batches } };
+    return { text: batches.length ? `找到了 ${batches.length} 个素材成片批次。` : '该项目还没有素材成片批次。', card: { kind: 'list', projectId, batches } };
   }
   const previous = args.newDraft === true ? null : prior;
   const sourceBatchId = args.sourceBatchId ? validId(args.sourceBatchId) : attachment ? null : previous?.sourceBatchId;
   const sourceBatch = sourceBatchId ? recordingJobs.get(mode, sourceBatchId) : null;
   const projectId = args.projectId ? validId(args.projectId) : sourceBatch?.projectId ?? previous?.projectId;
   const project = projectId ? contentOperations.project(mode, projectId) : null;
-  if (sourceBatch && sourceBatch.projectId !== projectId) fail(409, '请选择原录屏所属的项目，或在当前对话上传录屏。');
+  if (sourceBatch && sourceBatch.projectId !== projectId) fail(409, '请选择原片所属的项目，或在当前对话上传源视频。');
   const source = sourceBatch ? await recordingJobs.source(mode, sourceBatchId) : attachment ?? (previous?.fileId ? await getUpload(previous.fileId) : null);
-  if (source && !/\.(mp4|mov)$/i.test(source.name)) fail(422, '录屏只支持 MP4 或 MOV，请更换附件。');
+  if (source && !/\.(mp4|mov)$/i.test(source.name)) fail(422, '源视频支持 MP4 或 MOV，请更换附件。');
   const language = args.language ?? previous?.language ?? 'auto';
   if (!['auto', 'zh-CN', 'en'].includes(language)) fail(422, '请选择跟随原片、简体中文或英语旁白。');
-  const goals = args.goals === undefined ? previous?.goals ?? '' : validateText(args.goals, 600, '录屏用途', false);
-  const missing = [!project && '已保存的项目', !source && '一段录屏'].filter(Boolean);
-  return { text: missing.length ? `请继续补充${missing.join('和')}。` : '可以复用这段录屏。确认后开始分析和准备成片草稿。', card: {
+  const goals = args.goals === undefined ? previous?.goals ?? '' : validateText(args.goals, 600, '成片用途', false);
+  const missing = [!project && '已保存的项目', !source && '一段源视频'].filter(Boolean);
+  return { text: missing.length ? `请继续补充${missing.join('和')}。` : '已选好源视频。确认后开始分析并准备成片草稿。', card: {
     kind: 'draft', id: randomUUID(), projectId, projectName: project?.name, fileId: source?.id, fileName: source?.name,
     sourceBatchId, language, goals, missing, ready: !missing.length
   } };
@@ -1140,52 +1151,163 @@ function latestAutomationDraft(chat) {
 }
 
 function latestContentCard(chat,entity) {
-  const last=chat.findLast(entry=>entry.operations?.entity===entity&&['draft','action','saved'].includes(entry.operations.kind))?.operations;
+  const last=chat.findLast(entry=>entry.operations?.entity===entity&&['draft','action','intake','saved'].includes(entry.operations.kind))?.operations;
   return last?.kind==='saved'?null:last||null;
 }
 
-async function contentAgentCard(mode,tool,args,drafts,zone,currentFiles=[]) {
-  const isProject=['list_projects','prepare_project'].includes(tool),entity=isProject?'project':'campaign';
+async function projectIntakeCard(mode,args,previous,chat,currentFiles) {
+  const {action,projectId}=args;
+  if(!['create','append','rework'].includes(action))fail(400,'请选择导入、补充或重新整理。');
+  const project=action==='create'?null:contentOperations.project(mode,validId(projectId));
+  const prior=args.newDraft!==true&&previous?.kind==='intake'&&previous.action===action&&previous.projectId===project?.id?previous:null;
+  if(prior&&project&&prior.sourceRevision!==project.revision)fail(409,'项目资料已有更新，请重新发起整理。');
+  const attachments=new Set(chat.flatMap(entry=>(entry.files||[]).map(file=>file.id)));
+  if(args.sources!==undefined&&!Array.isArray(args.sources))fail(400,'请检查资料来源。');
+  if(args.sourceIds!==undefined&&(!Array.isArray(args.sourceIds)||action!=='rework'))fail(400,'仅重新整理时可选择已有来源。');
+  const supplied=args.sources??[];
+  for(const source of supplied)if(source?.kind==='document'&&!attachments.has(source.fileId))fail(400,'请先将这份文档上传到当前对话。');
+  const saved=project?.intake?.sources||[];
+  if(args.sourceIds?.some(id=>!saved.some(source=>source.id===id)))fail(400,'请从该项目的资料来源中选择。');
+  const stored=action==='rework'?saved.filter(source=>args.sourceIds?args.sourceIds.includes(source.id):true):[];
+  const documents=[];
+  if(action!=='rework'&&!supplied.length){
+    for(const id of currentFiles){
+      const file=await getUpload(id);
+      if(projectDocumentTypes.has(extname(file.name).toLowerCase()))documents.push({kind:'document',fileId:id});
+    }
+  }
+  const additions=[...supplied,...documents];
+  const inherit=prior&&args.sourceIds===undefined?prior.request.sources:stored;
+  const sources=Array.from(new Map([...inherit,...additions].map(source=>{
+    const value={kind:source?.kind,
+      ...(source?.kind==='document'?{fileId:source.fileId}:source?.kind==='url'?{url:source.url}:{notes:source?.notes})};
+    return [JSON.stringify(value),value];
+  })).values());
+  const industry=args.industry??prior?.request.industry??project?.intake?.industry??'';
+  if(industry&&!projectTemplates.some(template=>template.id===industry))fail(400,'请从可用行业模板中选择。');
+  const request={id:project?.id,revision:project?.revision,industry,sources,preserveSources:Boolean(project)};
+  const cached=prior?.intakeId&&Date.now()-prior.preparedAt<600_000&&JSON.stringify(prior.request)===JSON.stringify(request)?prior:null;
+  const preview=cached?{id:cached.intakeId,fields:cached.fields,sources:cached.sources,industryLabel:cached.industryLabel,warnings:cached.warnings}:
+    sources.length?await projectIntake.analyze(mode,request):null;
+  const name=args.name===undefined?prior?.name??project?.name:validateText(args.name,80,'项目名称');
+  const fields=preview?.fields.map(item=>{
+    const before=project?.[item.key]??project?.intake?.fields.find(field=>field.key===item.key)?.value;
+    const value=item.key==='name'&&name?name:item.value;
+    const selected=item.key==='name'&&Boolean(name)||item.status==='found'&&(action!=='append'||!before||before===value);
+    const {key,label,core,max,evidence,status,alternatives}=item;
+    return {key,label,core,max,evidence,status,alternatives,value,before,selected};
+  })||[];
+  const missing=preview?[]:['文档、公开链接或文字资料'];
+  if(preview&&!fields.find(field=>field.key==='name')?.value)missing.push('项目名称');
+  return {text:preview?'已整理资料。请核对原文、待补项和有冲突的内容，选择要保存的项目资料。':'请提供要整理的资料。',
+    card:{kind:'intake',entity:'project',action,id:project?.id??prior?.id??randomUUID(),projectId:project?.id,version:randomUUID(),
+      request,name,sourceRevision:project?.revision,intakeId:preview?.id,preparedAt:cached?.preparedAt??Date.now(),fields,industryLabel:preview?.industryLabel,
+      sources:preview?.sources.map(({id,name,kind,error,limited})=>({id,name,kind,error,limited})),warnings:preview?.warnings,
+      missing,ready:Boolean(preview)}};
+}
+
+async function contentAgentCard(mode,tool,args,drafts,zone,chat,currentFiles=[]) {
+  const isProject=['list_projects','prepare_project','prepare_project_intake'].includes(tool),entity=isProject?'project':'campaign';
   const operationName=isProject?'项目':'推广计划';
   const read=isProject?contentOperations.project:contentOperations.campaign;
+  if(tool==='prepare_project_intake')return projectIntakeCard(mode,args,drafts.project,chat,currentFiles);
   if(tool==='list_projects'||tool==='list_campaigns') {
     const id=isProject?args.projectId:args.campaignId;
     const keyword=validateText(args.keyword??'',80,'名称',false).toLowerCase();
     const list=id?[read(mode,validId(id))]:(isProject?contentOperations.projects(mode):contentOperations.campaigns(mode));
-    const rows=list.filter(item=>!keyword||item.name.toLowerCase().includes(keyword)).slice(0,20);
-    const items=rows.map(item=>isProject?{id:item.id,name:item.name,revision:item.revision,...(id?{facts:item.facts,sellingPoints:item.sellingPoints,audience:item.audience,brand:item.brand,constraints:item.constraints,files:item.files,recordings:item.recordings,productVersion:item.productVersion,cta:item.cta,featureStatus:item.featureStatus}:{}),fileCount:item.fileIds?.length||0}:
-      {id:item.id,name:item.name,revision:item.revision,projectId:item.projectId,projectName:item.projectName,state:item.state,remaining:item.remaining,totalSlots:item.totalSlots,reservedCredits:item.reservedCredits,totalCredits:item.totalCredits,...(id?{goal:item.goal,direction:item.direction,entries:item.entries,accountIds:item.accountIds,policy:item.policy,frequency:item.frequency,startsAt:item.startsAt,publishAt:item.publishAt,video:item.video,
-        runs:item.runs.filter(run=>(args.period==null||run.day===args.period)&&(!args.status||run.status===args.status)).slice(-15)
-          .map(({id,ruleId,status,theme,scheduledAt,accountId,error,day})=>({id,ruleId,status,theme,scheduledAt,accountId,error,day,link:'#automation/'+ruleId+'/'+id}))}:{})});
-    return {text:`找到 ${rows.length} 个${operationName}。`,card:{kind:'list',entity,items}};
+    const filtered=list.filter(item=>!keyword||item.name.toLowerCase().includes(keyword));
+    const rows=filtered.slice(0,20);
+    const executionView=!isProject&&(Boolean(id)||args.period!=null||Boolean(args.status||args.accountId||args.usage));
+    const runMatches=run=>(args.period==null||run.day===args.period)&&(!args.accountId||run.accountId===args.accountId)&&
+      (!args.status||(args.status==='recoverable'?Boolean(run.recoverGeneration):run.status===args.status));
+    const details=executionView&&!id?rows.map(item=>read(mode,item.id)):rows;
+    const items=details.map(item=>isProject?{id:item.id,name:item.name,revision:item.revision,...(id?{facts:item.facts,sellingPoints:item.sellingPoints,audience:item.audience,brand:item.brand,constraints:item.constraints,files:item.files,recordings:item.recordings,productVersion:item.productVersion,cta:item.cta,featureStatus:item.featureStatus}:{}),fileCount:item.fileIds?.length||0}:
+      {id:item.id,name:item.name,revision:item.revision,projectId:item.projectId,projectName:item.projectName,state:item.state,remaining:item.remaining,totalSlots:item.totalSlots,reservedCredits:item.reservedCredits,maxCredits:item.maxCredits,totalCredits:item.totalCredits,
+        ...(id?{goal:item.goal,direction:item.direction,entries:item.entries,accountIds:item.accountIds,policy:item.policy,frequency:item.frequency,startsAt:item.startsAt,publishAt:item.publishAt,zone:item.zone,video:item.video,
+          production:item.production,topicSettings:item.topicSettings,projectRevision:item.projectRevision,latestProjectRevision:item.latestProjectRevision,
+          refreshableDays:[...new Set(item.rules.filter(rule=>rule.refreshable&&item.rules.filter(other=>other.day===rule.day).every(other=>other.refreshable)).map(rule=>rule.day))]}:{}),
+        ...(args.usage&&item.usage?{usage:{totals:item.usage.totals,periods:args.period?{[args.period]:item.usage.periods[args.period]??{}}:{}}}:{}),
+        ...(executionView?{runs:item.runs.filter(runMatches).slice(-15)
+          .map(({id,ruleId,status,theme,scheduledAt,publishAt,accountId,error,day,recoverGeneration,budgetFailure,retryable,reviewable,canReplaceMedia})=>
+            ({id,ruleId,status,theme,scheduledAt,publishAt,accountId,error,day,recoverGeneration,budgetFailure,retryable,reviewable,canReplaceMedia,link:'#automation/'+ruleId+'/'+id})),
+          runCount:item.runs.filter(runMatches).length}: {})});
+    if(isProject&&id&&rows[0]?.intake){
+      const {industry,industryLabel,sources,fields}=rows[0].intake;
+      items[0].intake={industry,industryLabel,sources:sources.map(({id,name,kind,error})=>({id,name,kind,error})),
+        fields:fields.map(({key,label,value,status,evidence})=>({key,label,value,status,evidence}))};
+    }
+    return {text:`找到 ${filtered.length} 个${operationName}。`,card:{kind:'list',entity,items,total:filtered.length}};
   }
   if(tool==='prepare_campaign_action') {
-    if(!['enable','pause'].includes(args.action))fail(400,'请选择启用或暂停。');
-    const plan=contentOperations.campaign(mode,validId(args.campaignId),false);
-    return {text:'请核对推广计划及预算，确认后执行。',card:{kind:'action',entity,id:plan.id,version:randomUUID(),revision:plan.revision,name:plan.name,action:args.action,slots:plan.totalSlots,remaining:plan.remaining,policy:plan.policy,totalCredits:plan.totalCredits,reservedCredits:plan.reservedCredits,accountIds:plan.accountIds,ready:true}};
+    if(!['enable','pause','budget','refresh'].includes(args.action))fail(400,'请选择计划操作。');
+    const plan=contentOperations.campaign(mode,validId(args.campaignId),args.action==='budget'&&args.retryPeriod!=null);
+    const previous=drafts.campaign?.kind==='action'&&drafts.campaign.id===plan.id&&drafts.campaign.action===args.action&&args.newDraft!==true?
+      drafts.campaign.request:null;
+    const card={kind:'action',entity,id:plan.id,version:randomUUID(),revision:plan.revision,name:plan.name,action:args.action,
+      slots:plan.totalSlots,remaining:plan.remaining,policy:plan.policy,totalCredits:plan.totalCredits,reservedCredits:plan.reservedCredits,accountIds:plan.accountIds,ready:true};
+    if(args.action==='budget'){
+      if(args.retryPeriod!=null&&(!Number.isInteger(args.retryPeriod)||args.retryPeriod<1||args.retryPeriod>plan.count||args.runIds!==undefined))fail(400,'请选择一组失败排期或一个完整期次。');
+      const eligible=args.retryPeriod==null?null:plan.runs.filter(run=>run.day===args.retryPeriod&&run.recoverGeneration);
+      if(eligible&&!eligible.length)fail(409,'所选期次没有可重新制作的失败排期。');
+      const request={id:plan.id,revision:plan.revision,maxCredits:args.maxCredits??previous?.maxCredits??plan.maxCredits,totalCredits:args.totalCredits??previous?.totalCredits??plan.totalCredits,
+        runIds:eligible?.map(run=>run.id)??args.runIds??previous?.runIds??[],planned:Object.hasOwn(args,'planned')?args.planned:previous?.planned};
+      const {token,...preview}=await contentOperations.previewCampaignBudget(mode,request);
+      Object.assign(card,{token,preview,request,ready:Boolean(token)});
+    }
+    if(args.action==='refresh'){
+      const assets={...previous?.assets};
+      for(const [day,groups] of Object.entries(args.assets||{}))assets[day]={...assets[day],...groups};
+      const request={id:plan.id,revision:plan.revision,days:args.days??previous?.days,project:args.project??previous?.project,
+        positioning:args.positioning??previous?.positioning,assets,files:{...previous?.files,...args.files}};
+      const {token,...preview}=await contentOperations.refreshCampaign(mode,request);
+      Object.assign(card,{token,request,preview,ready:preview.ready});
+    }
+    return {text:card.ready?'请核对推广计划中的变更，确认后执行。':'请先解决预览中列出的问题。',card};
   }
-  if(!['create','edit'].includes(args.action))fail(400,'请选择新建或修改。');
+  if(!(isProject?['create','edit']:['create','edit','copy']).includes(args.action))fail(400,'请选择新建、修改或复制。');
   const targetId=isProject?args.projectId:args.campaignId;
-  const prior=args.action==='edit'?read(mode,validId(targetId)):null;
+  const prior=args.action==='edit'||args.action==='copy'?read(mode,validId(targetId),false):null;
   const ongoing=drafts[entity];
-  const previous=args.newDraft!==true&&ongoing?.kind==='draft'&&ongoing.action===args.action&&(!prior||ongoing.id===prior.id)?ongoing:null;
-  if(prior&&!isProject&&(prior.enabled||prior.executed))fail(409,'已开始的推广计划请保留历史，另建下一阶段计划。');
+  const editing=args.action==='edit', copying=args.action==='copy';
+  const previous=args.newDraft!==true&&ongoing?.kind==='draft'&&ongoing.action===args.action&&(!prior||(copying?ongoing.copiedFrom:ongoing.id)===prior.id)?ongoing:null;
+  if(editing&&!isProject&&(prior.enabled||prior.executed))fail(409,'计划已开始。可更新未制作期次、调整预算或复制为下一阶段。');
   const changes={...(args.changes??{})};
+  const allFiles = changes.accountDistribution ? new Set(chat.flatMap(entry=>(entry.files||[]).map(file=>file.id))) : null;
+  for(const distribution of Object.values(changes.accountDistribution||{})){
+    if(distribution?.coverFileId&&!allFiles.has(distribution.coverFileId))fail(400,'请先将封面上传到当前对话。');
+  }
+  const uploaded=isProject&&(args.attachments||args.recordingAttachments)?await Promise.all(currentFiles.map(getUpload)):[];
   if(isProject&&args.attachments){
     if(!['append','replace','clear'].includes(args.attachments))fail(400,'请选择参考素材操作。');
-    changes.fileIds=args.attachments==='clear'?[]:args.attachments==='replace'?currentFiles:[...new Set([...(previous?.proposal?.fileIds||prior?.fileIds||[]),...currentFiles])];
+    const chosen=changes.fileIds??uploaded.filter(file=>mediaTypes[extname(file.name).toLowerCase()]).map(file=>file.id);
+    if(args.attachments!=='clear'&&(!Array.isArray(chosen)||!chosen.length))fail(400,'请选一份参考素材。');
+    changes.fileIds=args.attachments==='clear'?[]:args.attachments==='replace'?chosen:[...new Set([...(previous?.proposal?.fileIds||prior?.fileIds||[]),...chosen])];
   }
   if(isProject&&args.recordingAttachments){
-    if(!['append','replace','clear'].includes(args.recordingAttachments))fail(400,'请选择源录屏操作。');
-    changes.recordingFileIds=args.recordingAttachments==='clear'?[]:args.recordingAttachments==='replace'?currentFiles:
-      [...new Set([...(previous?.proposal?.recordingFileIds||prior?.recordingFileIds||[]),...currentFiles])];
+    if(!['append','replace','clear'].includes(args.recordingAttachments))fail(400,'请选择源视频操作。');
+    const chosen=changes.recordingFileIds??uploaded.filter(file=>/\.(mp4|mov)$/i.test(file.name)).map(file=>file.id);
+    if(args.recordingAttachments!=='clear'&&(!Array.isArray(chosen)||!chosen.length))fail(400,'请选择一段 MP4 或 MOV 源视频。');
+    changes.recordingFileIds=args.recordingAttachments==='clear'?[]:args.recordingAttachments==='replace'?chosen:
+      [...new Set([...(previous?.proposal?.recordingFileIds||prior?.recordingFileIds||[]),...chosen])];
   }
-  const base=previous?.proposal||prior||{};
-  const draft=isProject?await contentOperations.projectDraft(mode,changes,base):await contentOperations.planDraft(mode,changes,base,{zone,generate:args.generateSchedule===true});
-  // Persist only user-editable proposal fields, never rule/execution data from a saved campaign.
+  const base=previous?.proposal||(prior&&(isProject?prior:planPatch(prior)))||{};
+  if(copying&&!previous){base.name=`${base.name.slice(0,70)} · 下一阶段`;base.startsAt='';}
+  const draft=isProject?await contentOperations.projectDraft(mode,changes,base):await contentOperations.planDraft(mode,changes,base,{zone,generate:args.generateSchedule===true,partial:true,periods:args.periodChanges});
   if(isProject)delete draft.proposal.intake;
-  if(prior){delete draft.proposal.id;delete draft.proposal.revision;delete draft.proposal.rules;delete draft.proposal.runs;delete draft.proposal.state;delete draft.proposal.enabled;delete draft.proposal.updated;delete draft.proposal.remaining;delete draft.proposal.totalSlots;delete draft.proposal.executed;delete draft.proposal.reservedCredits;}
-  const card={kind:'draft',entity,action:args.action,id:prior?.id||previous?.id||randomUUID(),version:randomUUID(),sourceRevision:previous?.sourceRevision??prior?.revision,...draft};
+  if(isProject&&prior){delete draft.proposal.id;delete draft.proposal.revision;}
+  if(!isProject&&draft.projectRevision){
+    const project=contentOperations.project(mode,draft.proposal.projectId);
+    draft.recordings=project.recordings;
+    const chosenVersions=new Set(draft.productions.flat().flatMap(group=>group.asset?[JSON.stringify([group.asset.batchId,group.asset.purpose,group.asset.revision])]:[]));
+    if(chosenVersions.size){
+      const batches=recordingJobs.list(mode,project.id);
+      draft.versions=batches.flatMap(batch=>batch.clips.flatMap(clip=>clip.history.filter(version=>version.review?.status==='approved'&&
+        chosenVersions.has(JSON.stringify([batch.id,clip.purpose,version.revision])))
+        .map(version=>({reference:{batchId:batch.id,purpose:clip.purpose,revision:version.revision},label:`${version.title||clip.title} · 第 ${version.revision} 版`}))));
+    }
+  }
+  const card={kind:'draft',entity,action:args.action,id:(editing?prior.id:previous?.id)||randomUUID(),version:randomUUID(),
+    ...(copying?{copiedFrom:prior.id}:{}),sourceRevision:editing?previous?.sourceRevision??prior.revision:undefined,...draft};
   return {text:card.ready?`请检查并确认${operationName}草稿。`:`已记录${operationName}资料，可继续在对话中补充。`,card};
 }
 
@@ -1201,13 +1323,27 @@ async function confirmContentCard(mode,body) {
   if(!card.ready)fail(400,'请先补齐草稿信息。');
   const confirmation={recordId:id,check(){if(read().revision!==snapshot.revision)fail(409,'草稿已有更新，请查看最新卡片。');},record(saved){
     const index=snapshot.chat.findLastIndex(entry=>entry.operations?.version===version&&entry.operations?.entity===entity);
-    const chat=[...snapshot.chat];chat[index]={type:'text',text:card.kind==='action'?'计划状态已更新。':entity==='project'?'项目已保存，可用于推广与创作。':'推广计划已保存，请检查排期并单独确认启用。',operations:{kind:'saved',entity,id,version,name:saved.name}};
+    const summary=card.action==='refresh'?'所选未制作期次已更新。':card.action==='budget'?'预算或所选重试排期已更新。':
+      card.kind==='action'?'计划状态已更新。':entity==='project'?'项目已保存，可用于推广与创作。':'推广计划已保存，请检查排期并单独确认启用。';
+    const chat=[...snapshot.chat];chat[index]={type:'text',text:summary,operations:{kind:'saved',entity,id,version,name:saved.name}};
     saveConversation(mode,conversationId,{revision:snapshot.revision,chat,drafts:snapshot.drafts});
   }};
   const input={...card.proposal,...(card.action==='edit'?{id,revision:card.sourceRevision}:{id:undefined,revision:undefined}),expectedProjectRevision:card.projectRevision,actor:operator(),
     ...(card.proposal?.production?{expectedPositioning:Object.fromEntries(card.accounts.map(account=>[account.id,account.positioning.revision]))}:{})};
-  const record=card.kind==='action'&&entity==='campaign'?contentOperations.manageCampaign(mode,{id,action:card.action,revision:card.revision},confirmation):
-    entity==='project'?await contentOperations.saveProject(mode,input,confirmation):await contentOperations.saveCampaign(mode,input,confirmation);
+  let record;
+  if(card.kind==='intake'){
+    const values=body.confirmedFields??Object.fromEntries(card.fields.filter(field=>field.selected).map(field=>[field.key,field.value]));
+    if(!values||typeof values!=='object'||Array.isArray(values)||Object.keys(values).some(key=>!card.fields.some(field=>field.key===key)))fail(400,'请核对要保存的项目资料。');
+    record=await contentOperations.saveProject(mode,{id:card.projectId,revision:card.sourceRevision,intakeId:card.intakeId,confirmedFields:values},confirmation);
+  }else if(card.kind==='action'&&card.action==='budget'){
+    record=await contentOperations.confirmCampaignBudget(mode,{id,token:card.token,actor:operator()},confirmation);
+  }else if(card.kind==='action'&&card.action==='refresh'){
+    record=await contentOperations.refreshCampaign(mode,{...card.request,token:card.token,actor:operator()},true,confirmation);
+  }else if(card.kind==='action'){
+    record=contentOperations.manageCampaign(mode,{id,action:card.action,revision:card.revision},confirmation);
+  }else{
+    record=entity==='project'?await contentOperations.saveProject(mode,input,confirmation):await contentOperations.saveCampaign(mode,input,confirmation);
+  }
   return {record,conversation:read()};
 }
 
@@ -1384,7 +1520,7 @@ async function api(request, path, searchParams) {
       const conversationId = validId(body.conversationId);
       const conversation = conversationView(database.prepare('SELECT * FROM conversation WHERE mode=? AND id=?').get(mode, conversationId));
       const card = conversation.chat.findLast(entry => entry.recordingCard?.kind === 'draft')?.recordingCard;
-      if (!card?.ready || card.id !== validId(body.id)) fail(409, '录屏草稿已变化，请确认对话中的最新草稿。');
+      if (!card?.ready || card.id !== validId(body.id)) fail(409, '成片分析草稿已变化，请确认对话中的最新草稿。');
       return recordingJobs.create(mode,card,{actor:operator()});
     }
     if (path === '/api/settings/tts/voices/sync') {
@@ -1438,7 +1574,7 @@ async function api(request, path, searchParams) {
     if (path === '/api/automation/confirm-draft') return confirmAutomationDraft(mode, body);
     if (path === '/api/automation/manage') return automation.manage(mode, { ...body, id: validId(body.id) });
     if (path === '/api/automation/review') return automation.review(mode, { ...body, id: validId(body.id), actor:operator() });
-    if (path === '/api/automation/replace-recording') return automation.replaceRecording(mode,{id:validId(body.id),recording:body.recording,actor:operator()});
+    if (path === '/api/automation/replace-recording') return automation.replaceRecording(mode,{id:validId(body.id),recording:body.recording,planned:body.planned,actor:operator()});
     if (path === '/api/automation/change-destination') return automation.changeDestination(mode,{id:validId(body.id),accountId:body.accountId,planned:body.planned,actor:operator()});
     if (path === '/api/account-tags') return accountTags.save(tagWriteScope(mode, body), body);
     if (path === '/api/account-tags/delete') return accountTags.remove(tagWriteScope(mode, body), body);
@@ -1500,6 +1636,8 @@ const publicAssets = new Map([
   ['/login.js', ['login.js', 'text/javascript']],
   ['/login.css', ['login.css', 'text/css']],
   ['/tutorial.html', ['tutorial.html', 'text/html']],
+  ['/material-video-guide.html', ['material-video-guide.html', 'text/html']],
+  ['/project-promotion-guide.html', ['project-promotion-guide.html', 'text/html']],
   ['/tutorial.css', ['tutorial.css', 'text/css']],
   ['/tutorial.js', ['tutorial.js', 'text/javascript']]
 ]);

@@ -35,7 +35,7 @@ const previousNarration = {
 
 export const recordingPurposes = Object.keys(titles);
 export const recordingTitle = purpose => Object.hasOwn(titles, purpose) ? titles[purpose] : undefined;
-const sceneLabels = { project: '项目资料', campaign: '推广计划', campaign_form: '选择项目与账号', campaign_settings: '设置预算和审核', review: '待审核任务或审核弹窗', source: '录屏片段' };
+const sceneLabels = { project: '项目资料', campaign: '推广计划', campaign_form: '选择项目与账号', campaign_settings: '设置预算和审核', review: '待审核任务或审核弹窗', source: '原片片段' };
 
 function mediaError(message, status = 422) {
   return Object.assign(new Error(message), { status });
@@ -47,8 +47,8 @@ export async function runRecordingTool(name, args, cwd, timeout = 180_000, optio
     return await exec(binary, args, { cwd, timeout, maxBuffer: 2_000_000, windowsHide: true, ...options });
   } catch (error) {
     if (error.code === 'ENOENT') throw mediaError(`服务器未安装 ${name}，请配置后重试。`, 503);
-    if (error.killed) throw mediaError('视频处理超时，请使用更短的录屏后重试。');
-    throw mediaError(name === 'ffprobe' ? '无法读取媒体文件，请上传可播放的录屏。' : '视频渲染失败，请检查服务器的 FFmpeg 和字体配置。');
+    if (error.killed) throw mediaError('视频处理超时，请使用更短的源视频后重试。');
+    throw mediaError(name === 'ffprobe' ? '无法读取媒体文件，请上传可播放的源视频。' : '视频渲染失败，请检查服务器的 FFmpeg 和字体配置。');
   }
 }
 
@@ -177,11 +177,11 @@ function overlay(title, headline, shots, mode) {
     `Style: End,${font},66,&H00322425,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,0,0,5,60,60,0,1`,
     '', '[Events]', 'Format: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text'
   ];
-  const brand = '工作台录屏';
+  const brand = '素材成片';
   for (const [index, shot] of shots.entries()) {
     const end = cursor + shot.seconds;
     lines.push(dialog(cursor, end, 'Brand', `${brand}  /  ${title}`));
-    if (mode === 'mock') lines.push(dialog(cursor, end, 'Footer', '工作台录屏 · 模拟演示'));
+    if (mode === 'mock') lines.push(dialog(cursor, end, 'Footer', '素材成片 · 模拟演示'));
     lines.push(dialog(cursor, end, 'Caption', shot.text));
     lines.push(dialog(cursor, end, 'Title', headline || `片段 ${index + 1}`));
     cursor = end;

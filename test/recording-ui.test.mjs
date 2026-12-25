@@ -30,6 +30,7 @@ test('the recording editor previews the original and submits explicit cuts and n
     }
   });
   await controls.open({ id: 'project', name: '录屏验收' }, 'mock');
+  assert.equal(document.querySelector('#recording-title').textContent, '素材成片');
   document.querySelector('[data-edit-recording="tutorial"]').click();
   await ready();
   const editor = document.querySelector('.recording-editor');
@@ -120,6 +121,9 @@ test('the mounted recording workspace exposes source steps, versioned previews, 
   assert.equal(source.currentTime,4.25);
   host.querySelector('[data-recording-reanalyze]').click();
   const form = document.querySelector('dialog[open] form');
+  assert.match(form.textContent, /选择源视频.*核对成片草稿.*制作所选视频/s);
+  assert.match(form.textContent, /商品实拍、软件录屏、服务演示或游戏实机/);
+  assert.equal(form.querySelector('[type="submit"]').textContent, '分析源视频');
   assert.equal(form.elements.projectFile.value,'source');
   assert.equal(form.querySelector('[data-recording-upload]').hidden,true);
   form.querySelector('[data-source-close]').click();

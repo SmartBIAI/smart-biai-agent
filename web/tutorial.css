@@ -31,6 +31,8 @@ a:focus-visible, button:focus-visible, input:focus-visible, .table-scroll:focus-
 .guide-intro { padding: 32px 34px; border: 1px solid #ddd8f5; border-radius: 14px; background: linear-gradient(142deg, #fff 32%, #eeebff 100%); margin-bottom: 24px; }
 .guide-intro h1 { color: #171831; font-size: clamp(26px, 2.6vw, 34px); line-height: 1.38; letter-spacing: -.02em; margin: 0 0 16px; text-wrap: balance; }
 .guide-intro p { color: #484d65; margin: 12px 0; }
+.guide-topic-links { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-top: 20px; }
+.guide-topic-links a { white-space: normal; }
 .guide-section { background: white; border: 1px solid var(--line); box-shadow: 0 4px 14px #27234c06; border-radius: 14px; margin-bottom: 22px; padding: 25px 34px 29px; }
 .guide-content h2 { color: #171831; font-size: clamp(20px, 2vw, 25px); line-height: 1.5; margin: 0 0 20px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .guide-content h3 { font-size: 18px; line-height: 1.55; margin: 26px 0 10px; color: #24253b; }

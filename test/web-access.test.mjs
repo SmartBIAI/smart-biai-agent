@@ -106,6 +106,21 @@ test('subpath login serves assets, authorizes cookies and logs out without a bro
   assert.match(tutorial.headers.get('content-type'), /^text\/html/);
   const tutorialHtml = await tutorial.text();
   assert.match(tutorialHtml, /id="chapter-10"/);
+  for (const [name, heading, back] of [
+    ['material-video-guide.html', '素材成片使用指南', 'material-video'],
+    ['project-promotion-guide.html', '项目管理与推广计划使用指南', 'chapter-6'],
+  ]) {
+    assert.ok(tutorialHtml.includes(`href="./${name}"`));
+    assert.ok(tutorialHtml.includes(`id="${back}"`));
+    const guide = await fetch(`${url}/${name}`);
+    assert.equal(guide.status, 200);
+    assert.match(guide.headers.get('content-type'), /^text\/html/);
+    const markup = await guide.text();
+    assert.ok(markup.includes(`<h1>${heading}</h1>`));
+    assert.ok(markup.includes(`href="./tutorial.html#${back}"`));
+    assert.equal((markup.match(/<h3>案例[一二三四]/g) || []).length, 4);
+    assert.equal((await fetch(`${url}/${name}`, { method: 'HEAD' })).status, 200);
+  }
   assert.match(tutorialHtml, /href="\.\/tutorial\.css"/);
   assert.match(tutorialHtml, /src="\.\/tutorial\.js"/);
   for (const asset of ['tutorial.css', 'tutorial.js']) assert.equal((await fetch(`${url}/${asset}`)).status, 200);
@@ -141,6 +156,16 @@ test('subpath login serves assets, authorizes cookies and logs out without a bro
   assert.equal(videoRange.headers.get('content-range'), 'bytes 4-7/' + fixture.length);
   assert.equal(await videoRange.text(), 'ftyp');
   assert.match((await fetch(mediaUrl, { method: 'HEAD', headers: auth })).headers.get('content-disposition'), /^attachment/);
+  const avif = Buffer.from('AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAD5bWV0YQAAAAAAAAAvaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAFBpY3R1cmVIYW5kbGVyAAAAAA5waXRtAAAAAAABAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAASEAAAAiAAAAKGlpbmYAAAAAAAEAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAAGppcHJwAAAAS2lwY28AAAAUaXNwZQAAAAAAAAAQAAAAEAAAABBwaXhpAAAAAAMICAgAAAAMYXYxQ4EADAAAAAATY29scm5jbHgAAgACAAIAAAAAF2lwbWEAAAAAAAAAAQABBAECgwQAAAAqbWRhdAoKAAAAAZ/5//MAgDIUEADAAAACgAACAppnuA9T1yM+spg=', 'base64');
+  const avifHeaders = { ...auth, Origin: origin, 'X-File-Name': 'reference.AVIF', 'Content-Type': 'application/octet-stream' };
+  const avifUpload = await fetch(`${url}/api/files`, { method: 'POST', headers: avifHeaders, body: avif });
+  assert.equal(avifUpload.status, 201);
+  const avifId = (await avifUpload.json()).id;
+  const avifPreview = await fetch(`${url}/api/files/${avifId}/preview`, { headers: auth });
+  assert.equal(avifPreview.headers.get('content-type'), 'image/avif');
+  assert.equal(avifPreview.headers.get('content-disposition'), 'inline');
+  assert.deepEqual(Buffer.from(await avifPreview.arrayBuffer()), avif);
+  assert.equal((await fetch(`${url}/api/files`, { method: 'POST', headers: avifHeaders, body: fixture })).status, 415);
   const bootstrap = await fetch(`${url}/api/bootstrap`, { headers: auth });
   assert.equal(bootstrap.status, 200);
   const boot = await bootstrap.json();
@@ -241,34 +266,102 @@ test('subpath login serves assets, authorizes cookies and logs out without a bro
   assert.equal((await fetch(`${url}/content-operations.js`, { headers: auth })).status, 200);
   const opsId=randomUUID();
   let opsConversation={revision:0,chat:[],drafts:[]};
-  async function operation(message,tool,args){
-    const saved=await api(`conversations/${opsId}`,{revision:opsConversation.revision,chat:[...opsConversation.chat,{type:'user',text:message}],drafts:opsConversation.drafts});
-    const turn=await api('agent',{protocol:'agent.v1',turnId:randomUUID(),conversationId:opsId,revision:saved.revision,message,command:{tool,arguments:args}});
+  async function operation(message,tool,args,files=[]){
+    const saved=await api(`conversations/${opsId}`,{revision:opsConversation.revision,chat:[...opsConversation.chat,{type:'user',text:message,files}],drafts:opsConversation.drafts});
+    const turn=await api('agent',{protocol:'agent.v1',turnId:randomUUID(),conversationId:opsId,revision:saved.revision,message,fileIds:files.map(file=>file.id),command:{tool,arguments:args}});
     opsConversation=turn.conversation;return turn.conversation.chat.findLast(entry=>entry.operations).operations;
   }
-  const confirmOperation=async(card,status=200)=>{
-    const result=await api('content/confirm',{conversationId:opsId,revision:opsConversation.revision,id:card.id,version:card.version,entity:card.entity},status);
+  const confirmOperation=async(card,status=200,confirmedFields)=>{
+    const result=await api('content/confirm',{conversationId:opsId,revision:opsConversation.revision,id:card.id,version:card.version,entity:card.entity,confirmedFields},status);
     if(status===200)opsConversation=result.conversation;
     return result;
   };
   const projectPartial=await operation('先记录一个陶瓷杯产品项目。','prepare_project',{action:'create',changes:{name:'陶瓷杯项目'}});
   assert.equal(projectPartial.ready,false);assert.equal((await api('projects')).length,0);await confirmOperation(projectPartial,400);
-  const projectReady=await operation('杯子使用陶瓷材质，品牌风格简约。','prepare_project',{action:'create',changes:{facts:'材质为陶瓷。',brand:'简约'}});
+  const projectReady=await operation('杯子使用陶瓷材质，品牌风格简约。','prepare_project',{action:'create',changes:{facts:'材质为陶瓷。',brand:'简约',fileIds:[avifId]}});
   assert.equal(projectReady.id,projectPartial.id);assert.equal(projectReady.ready,true);
   await confirmOperation(projectPartial,409);
   const project=(await confirmOperation(projectReady)).record;
+  assert.deepEqual(project.files, [{ id: avifId, name: 'reference.AVIF', type: 'image' }]);
   assert.equal((await api('projects')).length,1);
   assert.equal((await confirmOperation(projectReady)).record.id,project.id);
   const campaignPartial=await operation('根据这个项目做推广。','prepare_campaign',{action:'create',changes:{projectId:project.id,name:'两期内容运营',goal:'展示产品设计'}});
   assert.equal(campaignPartial.ready,false);assert.equal((await api('campaigns')).length,0);
   const campaignReady=await operation('面向两个已授权账号，每天一期，先人工审核，由 AI 制定主题。','prepare_campaign',{action:'create',generateSchedule:true,changes:{direction:'围绕产品资料创作，避免夸大宣传。',accountIds:boot.accounts.filter(item=>item.authStatus===20).slice(0,2).map(item=>item.id),count:2,frequency:'daily',zone:'UTC',startsAt:utc(40),publishAt:utc(50).slice(11),policy:'review',maxCredits:100,totalCredits:350,video:{model:model.id}}});
   assert.equal(campaignReady.id,campaignPartial.id);assert.equal(campaignReady.ready,true,campaignReady.issues.join(' '));assert.equal(campaignReady.proposal.entries.length,2);assert.equal(campaignReady.slots,4);
-  const campaign=(await confirmOperation(campaignReady)).record;assert.equal(campaign.enabled,false);assert.equal(campaign.totalSlots,4);assert.equal(campaign.executed,0);
+  const [firstAccount,secondAccount]=campaignReady.proposal.accountIds;
+  const withPublishingSettings=await operation('逐个账号配置发布细节','prepare_campaign',{action:'create',
+    changes:{publishTimes:{[firstAccount]:'18:10',[secondAccount]:'18:30'},topicSettings:{mode:'fixed',fixed:['#CupDemo']},
+      accountDistribution:{[firstAccount]:{coverMode:'none',topics:['#Ceramic']},[secondAccount]:{topics:['#DailyUse']}}},
+    periodChanges:[{period:1,topics:['#Launch'],copyByAccount:{[firstAccount]:{title:'首次亮相'},[secondAccount]:{title:'家用杯子'}}}]});
+  assert.equal(withPublishingSettings.ready,true,withPublishingSettings.issues.join(' '));
+  const adjusted=await operation('只改第一个账号的时间和第一期的标题','prepare_campaign',{action:'create',changes:{publishTimes:{[firstAccount]:'19:10'},direction:'增加生活场景'},
+    periodChanges:[{period:1,copyByAccount:{[firstAccount]:{title:'新品开箱'}}}]});
+  assert.equal(adjusted.ready,true,adjusted.issues.join(' '));
+  assert.equal(adjusted.proposal.publishTimes[secondAccount],'18:30');
+  assert.equal(adjusted.proposal.entries[0].copyByAccount[secondAccount].title,'家用杯子');
+  assert.equal(adjusted.proposal.entries[1].theme,campaignReady.proposal.entries[1].theme);
+  assert.deepEqual(adjusted.topicPreviews[0][firstAccount].fixed,['CupDemo','Ceramic','Launch']);
+  const campaign=(await confirmOperation(adjusted)).record;assert.equal(campaign.enabled,false);assert.equal(campaign.totalSlots,4);assert.equal(campaign.executed,0);
   const action=await operation('请启用该计划','prepare_campaign_action',{campaignId:campaign.id,action:'enable'});
   assert.equal((await api(`campaigns/${campaign.id}`)).enabled,false,'agent cannot enable directly');
   const enabled=(await confirmOperation(action)).record;assert.equal(enabled.enabled,true);assert.equal(enabled.executed,0);
   const pause=await operation('暂停计划','prepare_campaign_action',{campaignId:campaign.id,action:'pause'});
   assert.equal((await confirmOperation(pause)).record.enabled,false);
+  const uploadedDocument=await fetch(`${url}/api/projects/documents`,{method:'POST',headers:{...auth,Origin:origin,'Content-Type':'application/octet-stream',
+    'X-File-Name':'product.txt'},body:'产品或服务介绍：陶瓷马克杯，使用加宽杯柄。\n目标受众：喜欢家用咖啡的用户。'});
+  assert.equal(uploadedDocument.status,201);
+  const file=await uploadedDocument.json();
+  const intake=await operation('把这份商品文档整理为项目的补充资料','prepare_project_intake',{action:'append',projectId:project.id,industry:'commerce'},[file]);
+  assert.equal(intake.kind,'intake');
+  assert.equal(intake.sources[0].name,'product.txt');
+  assert.ok(intake.fields.find(field=>field.key==='facts').evidence.length);
+  assert.equal((await api(`projects/${project.id}`)).facts,project.facts);
+  const facts=intake.fields.find(field=>field.key==='facts');
+  const updatedProject=(await confirmOperation(intake,200,{facts:facts.value})).record;
+  assert.match(updatedProject.facts,/加宽杯柄/);
+  assert.ok(updatedProject.intake.fields.find(field=>field.key==='facts').evidence.length);
+  const readProject=await operation('查看项目资料来源','list_projects',{projectId:project.id});
+  const rework=await operation('重新读取这份来源','prepare_project_intake',{action:'rework',projectId:project.id,sourceIds:[readProject.items[0].intake.sources[0].id]});
+  assert.equal(rework.fields.find(field=>field.key==='facts').before,updatedProject.facts);
+  const update=await operation('把新版项目资料用到第二期','prepare_campaign_action',{action:'refresh',campaignId:campaign.id,days:[2],project:true});
+  assert.equal(update.ready,true);
+  assert.equal(update.preview.changes[0].to,updatedProject.revision);
+  assert.equal((await api(`campaigns/${campaign.id}`)).rules.find(rule=>rule.day===2).projectRevision,project.revision);
+  const refreshed=(await confirmOperation(update)).record;
+  assert.equal(refreshed.rules.find(rule=>rule.day===2).projectRevision,updatedProject.revision);
+  assert.equal(refreshed.rules.find(rule=>rule.day===1).projectRevision,project.revision);
+  assert.equal((await confirmOperation(update)).record.revision,refreshed.revision);
+  const nextStage=await operation('按这个计划复制下一阶段','prepare_campaign',{action:'copy',campaignId:campaign.id,changes:{startsAt:utc(150)}});
+  assert.equal(nextStage.ready,true,nextStage.issues.join(' '));
+  assert.notEqual(nextStage.id,campaign.id);
+  assert.equal(nextStage.proposal.entries[0].copyByAccount[firstAccount].title,'新品开箱');
+  const copied=(await confirmOperation(nextStage)).record;
+  assert.equal(copied.enabled,false);
+  assert.equal(copied.executed,0);
+  const createFailedRun=new DatabaseSync(join(directory,'workbench.sqlite'));
+  const retryId=randomUUID(),unknownId=randomUUID(),runTime=Date.now()-60_000;
+  try{
+    const rule=refreshed.rules.find(item=>item.day===1&&item.accountId===firstAccount);
+    const updateDb=createFailedRun.prepare(`INSERT INTO automation_run
+      (id,rule_id,mode,spec,connection,scheduled_at,publish_at,generation_id,publication_id,status,error,created,updated,failure_code)
+      SELECT ?,id,mode,spec,connection,?,?,?,?,?,?,?, ?,? FROM automation_rule WHERE id=?`);
+    for(const [id,status,reason] of [[retryId,'failed','single-budget'],[unknownId,'unknown',null]]){
+      updateDb.run(id,runTime,runTime,randomUUID(),randomUUID(),status,'测试执行结果',runTime,runTime,reason,rule.id);
+    }
+  }finally{createFailedRun.close();}
+  const diagnosed=await operation('查看可以重新制作的排期','list_campaigns',{campaignId:campaign.id,status:'recoverable',usage:true});
+  assert.deepEqual(diagnosed.items[0].runs.map(run=>run.id),[retryId]);
+  const retry=await operation('只重试这一条并改到新的时间','prepare_campaign_action',{action:'budget',campaignId:campaign.id,
+    maxCredits:300,totalCredits:1000,runIds:[retryId],planned:utc(180)});
+  assert.equal(retry.ready,true,retry.preview.issues.join(' '));
+  assert.ok(retry.preview.credits>0);
+  assert.equal((await api(`campaigns/${campaign.id}`)).runs.find(run=>run.id===retryId).status,'failed');
+  const retried=(await confirmOperation(retry)).record;
+  assert.equal(retried.maxCredits,300);
+  assert.notEqual(retried.runs.find(run=>run.id===retryId).status,'failed');
+  assert.equal(retried.runs.find(run=>run.id===unknownId).status,'unknown');
+  assert.equal((await confirmOperation(retry)).record.revision,retried.revision);
   assert.equal((await fetch(`${url}/api/projects`,{headers:{...auth,'X-BIAI-Mode':'live'}}).then(r=>r.json())).length,0);
   const basic = { Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}` };
   assert.equal((await fetch(`${url}/api/bootstrap`, { headers: basic })).status, 200);

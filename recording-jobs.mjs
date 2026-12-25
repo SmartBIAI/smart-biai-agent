@@ -76,9 +76,9 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
   let busy = false;
 
   function find(mode, id) {
-    if (!uuid(id)) fail(400, '请选择有效的录屏批次。');
+    if (!uuid(id)) fail(400, '请选择有效的制作批次。');
     const row = batches.get(mode, id);
-    if (!row) fail(404, '找不到当前模式中的录屏批次。');
+    if (!row) fail(404, '找不到当前模式中的制作批次。');
     return row;
   }
 
@@ -116,13 +116,13 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
   }
 
   async function create(mode, body, {projectSnapshot,actor} = {}) {
-    if (!uuid(body.id) || !uuid(body.fileId)) fail(400, '请选择有效的录屏文件。');
+    if (!uuid(body.id) || !uuid(body.fileId)) fail(400, '请选择有效的源视频。');
     const selected = project(mode, body.projectId);
     const source = await file(body.fileId);
-    if (!['.mp4', '.mov'].includes(extname(source.name).toLowerCase())) fail(422, '请选择 MP4 或 MOV 格式的录屏。');
+    if (!['.mp4', '.mov'].includes(extname(source.name).toLowerCase())) fail(422, '请选择 MP4 或 MOV 格式的源视频。');
     const existing = db.prepare('SELECT * FROM recording_batch WHERE id=?').get(body.id);
     if (existing) {
-      if (existing.mode !== mode || existing.project_id !== selected.id || existing.file_id !== source.id) fail(409, '该批次编号已被另一段录屏使用。');
+      if (existing.mode !== mode || existing.project_id !== selected.id || existing.file_id !== source.id) fail(409, '该批次编号已被另一段源视频使用。');
       return view(existing);
     }
     const goals = typeof body.goals === 'string' ? body.goals.split(/\r?\n/).map(line => shortText(line, 140)).filter(Boolean).slice(0, maxDrafts) : [];
@@ -160,7 +160,7 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
 
   function addDraft(mode, id) {
     const batch = find(mode, id);
-    if (batch.stage !== 'ready') fail(409, '请先完成录屏分析。');
+    if (batch.stage !== 'ready') fail(409, '请先完成原片分析。');
     if (variants.all(id).length >= maxDrafts) fail(422, `每个批次最多保留 ${maxDrafts} 条成片。`);
     const purpose = randomUUID();
     const analysis = JSON.parse(batch.analysis);
@@ -352,7 +352,7 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
         } catch (error) { db.exec('ROLLBACK'); throw error; }
       } catch (error) {
         db.prepare("UPDATE recording_batch SET stage='failed', analysis_error=? WHERE id=?").run(
-          error.status ? error.message : '录屏分析失败，请检查文件或重新上传。', pending.id);
+          error.status ? error.message : '原片分析失败，请检查文件或重新上传。', pending.id);
       } finally { usage?.(pending.mode,'recordingAnalysis',context,{status,seconds:(Date.now()-started)/1000});busy = false; }
       return;
     }

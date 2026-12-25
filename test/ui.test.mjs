@@ -75,9 +75,9 @@ async function app({ agentReply, initialAccounts, initialPublications, initialGe
   return { window, document: window.document, requests, tagStore, tagScope: scope, advance: (milliseconds = 20000) => { clock += milliseconds; },
     change(element, value) { element.value = value; element.dispatchEvent(new window.Event('change', { bubbles: true })); },
     submit(form) { form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })); },
-    async attach() {
+    async attach(name = 'cap.png', type = 'image/png') {
       const input = window.document.querySelector('#attachment-files');
-      Object.defineProperty(input, 'files', { configurable: true, value: [new window.File(['reference'], 'cap.png', {type:'image/png'})] });
+      Object.defineProperty(input, 'files', { configurable: true, value: [new window.File(['reference'], name, {type})] });
       input.dispatchEvent(new window.Event('change', {bubbles:true}));
       await until(() => window.document.querySelector('#attached .attachment-chip'), 'uploaded reference');
     },
@@ -176,13 +176,15 @@ test('an explicit image request cannot open a video form even if an older AI rep
 test('uploaded reference and the reported product usage prompt open an image draft and retain its attachment', async () => {
   const ui = await app({ agentReply: { mediaType: 'video', generate: true, generateImage: false, prompt: '生成一段视频', accounts: [] } });
   try {
-    await ui.attach();
+    assert.ok(ui.document.querySelector('#attachment-files').accept.split(',').includes('.avif'));
+    await ui.attach('cap.avif', 'image/avif');
+    assert.match(ui.document.querySelector('#attached .attachment-chip img').getAttribute('src'), /\/preview$/);
     const message = '用参考图中的挡水帽，生成一张产品使用图，小孩在浴盆带着图中挡水帽洗头。';
     const composer = ui.document.querySelector('#composer'); composer.elements.message.value = message; ui.submit(composer);
     await until(() => ui.document.querySelector('[data-form="image-generation"]'), 'referenced product image draft');
     const form = ui.document.querySelector('[data-form="image-generation"]');
     assert.equal(form.elements.prompt.value, message);
-    assert.equal(form.elements.n.value, '1'); assert.ok(form.textContent.includes('cap.png'));
+    assert.equal(form.elements.n.value, '1'); assert.ok(form.textContent.includes('cap.avif'));
     assert.equal(ui.document.querySelector('[data-form="generation"]'), null);
     assert.deepEqual(ui.requests.find(item => item.path === 'agent').body.fileIds, ['ff5a283c-aec3-4c8e-828f-4146cde85334']);
     ui.submit(form);

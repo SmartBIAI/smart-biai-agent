@@ -81,7 +81,7 @@ sequenceDiagram
 | 查询任务、模型、账号及标签 | `get_task`、`list_tasks`、`list_models`、`list_accounts`、`list_account_tags` | 查询直接返回记录或卡片。标签用于筛选，发布资格由账号授权及服务状态判定 |
 | 图片或视频创作 | `prepare_generation`、`quote_draft` | 更新草稿及积分报价，用户点击确认后调用 `POST /api/images` 或 `POST /api/generations` |
 | 视频发布 | `prepare_publication` | 准备立即发布或排期草稿，用户确认后调用 `POST /api/publications` |
-| 录屏成片 | `list_recordings`、`prepare_recording` | 查看已有录屏或准备分析草稿。用户确认后分析原片，随后确认所选成片再渲染 |
+| 素材成片 | `list_recordings`、`prepare_recording` | 查看已有制作批次，或用源视频准备分析草稿。用户确认后分析原片，随后确认所选成片再渲染 |
 | 项目及推广计划 | `list_projects`、`prepare_project`、`list_campaigns`、`prepare_campaign`、`prepare_campaign_action` | 对话收集资料和排期，生成保存或启停卡片，通过 `/api/content/confirm` 确认 |
 | 自动化规则及审核 | `list_automations`、`prepare_automation` | 新规则草稿经 `/api/automation/confirm-draft` 确认。已有规则的保存与启停、执行、审核使用 `/api/automation/*` 对应业务接口 |
 | 回复或澄清 | `respond` | 给出检查要点，或请用户补充最相关的信息 |

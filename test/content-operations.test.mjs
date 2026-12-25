@@ -94,6 +94,49 @@ test('budget retry quotes a shared production once and stops if the execution pr
   assert.ok(h.operations.campaign('mock',plan.id).runs.every(run=>run.budgetFailure==='retry-quote'));
 });
 
+test('a finished final period can retry a confirmed AI failure without reopening other accounts or losing prior budget',async t=>{
+  const h=setup(t), project=await h.createProject();
+  const original=h.planInput(project,{count:1,entries:[{theme:'产品展示',idea:'展示杯柄'}]});
+  let plan=await h.operations.saveCampaign('mock',original);
+  h.operations.manageCampaign('mock',{id:plan.id,revision:plan.revision,action:'enable'});
+  h.at('2026-12-10T08:02Z');
+  await h.automation.tick();
+  assert.equal(h.videos.size,2);
+  for(const video of h.videos.values())Object.assign(video,{status:'failed',error:'上游已确认视频生成失败'});
+  await h.automation.tick();
+  h.at('2026-12-10T10:30Z');
+  plan=h.operations.campaign('mock',plan.id);
+  assert.equal(plan.state,'finished');
+  assert.ok(plan.runs.every(run=>run.recoverGeneration==='regenerate'));
+  const [selected,other]=plan.runs;
+  const request={id:plan.id,revision:plan.revision,maxCredits:15,totalCredits:30,runIds:[selected.id]};
+  await assert.rejects(h.operations.previewCampaignBudget('mock',request),/新的未来时间/);
+  const planned='2026-12-10T19:00';
+  const blocked=await h.operations.previewCampaignBudget('mock',{...request,planned});
+  assert.equal(blocked.token,null);
+  assert.deepEqual([blocked.reserved,blocked.credits],[24,12]);
+  const preview=await h.operations.previewCampaignBudget('mock',{...request,totalCredits:36,planned});
+  assert.ok(preview.token);
+  assert.equal(h.videos.size,2);
+  assert.equal(h.publications.size,0);
+  await h.operations.confirmCampaignBudget('mock',{id:plan.id,token:preview.token});
+  await h.automation.tick();
+  assert.equal(h.videos.size,3);
+  const newId=h.automation.run('mock',selected.id).generationId;
+  assert.notEqual(newId,selected.generationId);
+  assert.equal(h.videos.get(selected.generationId).status,'failed');
+  assert.equal(h.automation.run('mock',other.id).status,'failed');
+  assert.equal(h.operations.campaign('mock',plan.id).reservedCredits,36);
+  Object.assign(h.videos.get(newId),{status:'completed'});
+  await h.automation.tick();
+  await h.automation.tick();
+  const result=h.automation.run('mock',selected.id);
+  assert.equal(result.status,'awaiting_review');
+  assert.equal(result.budgetRetries[0].generationId,selected.generationId);
+  assert.equal(result.publishAt,Date.parse(planned+'Z'));
+  assert.equal(h.publications.size,1);
+});
+
 test('legacy AI campaigns honor plan, account and period tags, preserve manual copy, and expose the actual platform text',async t=>{
   let h;
   const captions=[];
@@ -191,6 +234,7 @@ test('campaign recording shares one revision across platforms and holds the same
   const refs=new Map();
   const h=setup(t,{recording:true,automation:{
     checkRecording() {},
+    selectRecording:async (_mode,_project,reference)=>({reference,identity:'approved-replacement',format:'9:16',duration:20,language:'en'}),
     composeCopy:async(_mode,{account})=>({title:`标题 ${account.id}`,description:`文案 ${account.platform}`}),
     campaignMedia:async(_mode,{production})=>{
       if(!refs.has(production.id))refs.set(production.id,{batchId:production.id,purpose:randomUUID()});
@@ -237,6 +281,15 @@ test('campaign recording shares one revision across platforms and holds the same
   assert.equal(h.automation.run('mock',returnForChanges.id).status,'awaiting_review');
   assert.equal(h.automation.run('mock',returnForChanges.id).title,'新文案');
   assert.equal(h.publications.get(returnForChanges.publicationId).status,'rejected');
+  h.at('2026-12-10T11:00Z');
+  const newPlan='2026-12-10T19:00';
+  const replacement={id:blocked.id,recording:{batchId:randomUUID(),purpose:randomUUID(),revision:1}};
+  await assert.rejects(h.automation.replaceRecording('mock',replacement),/新的未来时间/);
+  const changed=await h.automation.replaceRecording('mock',{...replacement,planned:newPlan});
+  assert.equal(changed.publishAt,Date.parse(newPlan+'Z'));
+  await h.automation.tick();await h.automation.tick();
+  assert.equal(h.automation.run('mock',blocked.id).status,'awaiting_review');
+  assert.deepEqual(h.automation.run('mock',blocked.id).recording,replacement.recording);
 });
 
 test('campaign grouping splits distinct markets and compares actual source ranges',()=>{

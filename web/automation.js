@@ -57,14 +57,14 @@ export function createAutomationControls({ document, main, context, request, not
       ${run.reviewNote?`<p class="field-note">审核意见 · ${esc(run.reviewNote)}</p>`:''}
       <div class="detail-actions">${run.generationId && run.videoStatus === 'completed' ? button('preview', '预览视频', run.id) : ''}
       ${run.recording && recordingUrl ? `<a class="button" href="${esc(recordingUrl(run.recording))}" target="_blank" rel="noopener">预览成片</a>` : ''}
-      ${run.recordingBatchId && openRecording ? button('open-recording','查看录屏与选段',run.id) : ''}
+      ${run.recordingBatchId && openRecording ? button('open-recording','查看原片与选段',run.id) : ''}
       ${run.status === 'needs_material' && run.recordingBatchId ? button('retry-recording','重试此账号排期',run.id) : ''}
-      ${run.productionKind&&(run.status==='needs_material'||run.reviewable||run.resubmittable||run.reopenable) ? button('replace-recording','选择其他成片',run.id) : ''}
+      ${run.canReplaceMedia ? button('replace-recording','选择其他成片',run.id) : ''}
       ${run.productionKind&&(run.reviewable||run.resubmittable||run.reopenable)?button('change-destination','更换发布账号',run.id):''}
       ${run.resubmittable ? button('resubmit','编辑并重新送审',run.id) : ''}
       ${run.reopenable ? button('reopen','修改并重新审核',run.id) : ''}
       ${run.retryable ? button('retryDistribution','重试此账号分发',run.id) : ''}
-      ${run.budgetFailure&&run.campaignId?`<a class="button" href="#campaigns/${esc(run.campaignId)}">到推广计划调整并重试</a>`:''}
+      ${run.recoverGeneration&&run.campaignId?`<a class="button" href="#campaigns/${esc(run.campaignId)}">到推广计划调整并重试</a>`:''}
       ${run.reviewable ? button('review', '审核排期', run.id, 'primary') : ''}
       ${run.cancelable && !run.reviewable ? button('cancel', '取消本次任务', run.id) : ''}
       ${run.publicationId ? `<a class="text-button" href="#tasks/${encodeURIComponent(run.publicationId)}">查看发布任务</a>` : ''}
@@ -208,7 +208,7 @@ export function createAutomationControls({ document, main, context, request, not
         <label>审核意见或退回原因<textarea name="note" rows="2" maxlength="500"></textarea></label>
         ${fields('editingMinutes','本次人工处理耗时（分钟，可选）','number','','min="0" max="1440" step="0.1"')}`:''}
       ${fields('planned',`改期（${esc(run.zone)}，可选）`,'datetime-local','')}
-      ${run.resubmittable && run.recordingBatchId ? '<label class="check-field"><input name="refreshMedia" type="checkbox">使用该录屏批次最新制作的版本</label>' : ''}
+      ${run.resubmittable && run.recordingBatchId ? '<label class="check-field"><input name="refreshMedia" type="checkbox">使用该批次的最新成片</label>' : ''}
       <p class="field-note">通过审核后按排期发布。改期留空则沿用原时间，原时间已过时请选择新的未来时间。</p>
       <div class="dialog-actions">${run.reviewable?'<button class="button" type="submit" name="action" value="reject" formnovalidate>退回</button>':''}
         <button class="button primary" type="submit" name="action" value="${action}">${action==='approve'?'通过并确认发布':'确认'+labels[action]}</button></div></form>`);
@@ -312,7 +312,10 @@ export function createAutomationControls({ document, main, context, request, not
       return;
     }
     if (action === 'retry-recording' && run?.status === 'needs_material') {
-      try { await request('automation/review',{id,action:'retry'}); await refresh(); } catch (error) { notify(error.message); }
+      dialogData={type:'retry-recording',id,mode:context().mode};
+      show('重试此账号排期',`<form class="automation-form"><p class="field-note">请先确认已修正成片草稿，并检查发布时间。</p>
+        ${fields('planned',`发布时间（${esc(run.zone)}）`,'datetime-local','',run.publishAt>Date.now()?'':'required')}
+        <button type="submit" class="button primary">确认重试</button></form>`);
       return;
     }
     if (action === 'replace-recording' && run) {
@@ -324,7 +327,10 @@ export function createAutomationControls({ document, main, context, request, not
           .map(version=>option(JSON.stringify({batchId:batch.id,purpose:clip.purpose,revision:version.revision}),`${clip.title} · 第 ${version.revision} 版`,''))));
         if(!choices.length){notify('该项目还没有通过质量审核的已有成片。');return;}
         dialogData={type:'replace-recording',id:run.id,mode};
-        show('替换账号成片',`<form class="automation-form"><label>已审核成片<select name="recording" required>${option('','请选择成片','')}${choices.join('')}</select></label><button type="submit" class="button primary">确认替换并重新排期</button></form>`);
+        show('替换账号成片',`<form class="automation-form"><label>已审核成片<select name="recording" required>${option('','请选择成片','')}${choices.join('')}</select></label>
+          ${fields('planned',`发布时间（${esc(run.zone)}）`,'datetime-local','',run.publishAt>Date.now()?'':'required')}
+          <p class="field-note">原发布时间仍有效时可留空。换片后将按原发布方式处理，已有发布排期的作品会重新送审。</p>
+          <button type="submit" class="button primary">确认替换并重新排期</button></form>`);
       }catch(error){notify(error.message);}
       return;
     }
@@ -378,7 +384,8 @@ export function createAutomationControls({ document, main, context, request, not
       const { model, prompt, ratio, resolution, duration, audio, maxCredits, ...rest } = values;
       body = { ...rest, id, revision, maxCredits: Number(maxCredits), video: { model, prompt, ratio, resolution, duration: Number(duration), audio: audio === 'on' } };
     } else if (type === 'manage') body = { id, revision, action };
-    else if (type === 'replace-recording') body={id,recording:JSON.parse(values.recording)};
+    else if (type === 'replace-recording') body={id,recording:JSON.parse(values.recording),planned:values.planned||null};
+    else if (type === 'retry-recording') body={id,action:'retry',planned:values.planned||null};
     else if (type === 'change-destination') body={id,accountId:values.accountId,planned:values.planned||null};
     else {
       if (!['approve','reject','cancel','resubmit','reopen','retryDistribution'].includes(values.action)) return;
@@ -393,7 +400,7 @@ export function createAutomationControls({ document, main, context, request, not
     const error = dialog.querySelector('[data-automation-error]');
     error.hidden = true;
     try {
-      await request(`automation/${type}`, body, mode);
+      await request(`automation/${type==='retry-recording'?'review':type}`, body, mode);
       dialog.close();
       notify(type === 'save' ? '规则已保存，可在任务模块启用。' : '任务已更新。');
       if (context().page === 'automation') await refresh();

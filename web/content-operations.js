@@ -3,13 +3,14 @@ import { splitTopics, topicText } from './publication-copy.js';
 
 const projectLabels={name:'项目名称',facts:'产品 / 服务资料',productVersion:'产品版本',featureStatus:'功能状态与对外表述',sellingPoints:'产品卖点',audience:'目标受众',brand:'品牌与风格',cta:'默认行动引导',constraints:'内容限制'};
 const projectLengths={name:80,facts:8000,productVersion:80,featureStatus:1000,sellingPoints:4000,audience:1200,brand:1200,cta:500,constraints:2000};
-const sources={ai:'AI 生视频',recording:'从录屏制作',existing:'使用已审核成片'};
+const sources={ai:'AI 生视频',recording:'从源视频制作',existing:'使用已审核成片'};
 const planLabels={name:'计划名称',projectId:'关联项目',goal:'推广目标',direction:'创作方向',language:'发布语言',count:'内容期数',frequency:'频率',zone:'时区',startsAt:'首次生成',publishAt:'发布时间',policy:'发布方式',maxCredits:'单条积分上限',totalCredits:'计划总积分上限'};
 const statusLabels={active:'已启用',paused:'未启用 / 已暂停',finished:'排期已结束',pending:'等待制作',generating:'制作中',needs_material:'待调整成片',release:'准备排期',review:'准备排期',awaiting_review:'待审核',scheduled:'已排期',publishing:'发布中',completed:'发布完成',failed:'执行失败',missed:'已错过',expired:'已过期',rejected:'未通过',canceled:'已取消',unknown:'状态待确认',queued:'等待发布',submitting:'正在提交',queued_upstream:'平台处理中'};
 const zones=['Asia/Shanghai','America/New_York','America/Los_Angeles','Europe/Berlin','Europe/London','Asia/Tokyo','Asia/Jakarta','Asia/Kuala_Lumpur','Asia/Kolkata','UTC'];
 const topicModes={auto:'固定标签 + AI 推荐',fixed:'仅固定标签',off:'不追加标签',legacy:'沿用原话题设置'};
 const budgetReasons={'single-budget':'超过单条积分上限','plan-budget':'超过计划总积分上限','wallet-budget':'视频服务余额或额度不足','retry-quote':'报价高于上次确认'};
-const materialTypes={jpg:'image',jpeg:'image',png:'image',webp:'image',mp4:'video',mov:'video',mp3:'audio',wav:'audio'};
+const materialTypes={jpg:'image',jpeg:'image',png:'image',webp:'image',avif:'image',mp4:'video',mov:'video',mp3:'audio',wav:'audio'};
+const projectImageFormats='.jpg,.jpeg,.png,.webp,.avif';
 const materialLabels={image:'图片',video:'视频',audio:'音频',file:'文件'};
 export function createContentControls({document,main,context,request,notify,escape:esc,upload,formatDate,appPath,icon=()=>'',resolveFileUrl,preparePublication}) {
   const dialog=document.createElement('dialog');dialog.className='automation-dialog content-dialog';dialog.setAttribute('aria-labelledby','content-dialog-title');document.body.append(dialog);
@@ -38,13 +39,12 @@ export function createContentControls({document,main,context,request,notify,esca
   const textarea=(name,label,value='',max=3000,required=false)=>`<label>${label}<textarea name="${name}" rows="3" maxlength="${max}"${required?' required':''}>${esc(value??'')}</textarea></label>`;
   const policy=value=>value==='auto'?'自动发布':'人工审核';
   const accountName=id=>{const a=context().accounts.find(item=>item.id===id);return a?`${a.platform} · ${a.name}${a.country?' · '+a.country:''}`:`账号 ${id}`;};
-  const displayEntries=entries=>`<div class="content-entry-list">${(entries||[]).map((item,i)=>`<div class="content-entry"><span class="content-index">${i+1}</span><div><strong>${esc(item.theme)}</strong><p>${esc(item.idea)}</p></div></div>`).join('')}</div>`;
   const details=rows=>`<dl class="details automation-draft-summary">${rows.filter(([,v])=>v!=null&&v!=='').map(([label,value])=>`<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>`;
-  const usageLabels={campaignCreated:'创建计划',campaignEdited:'编辑计划',sourcesUpdated:'更新期次资料',recordingAnalysis:'录屏分析',
+  const usageLabels={campaignCreated:'创建计划',campaignEdited:'编辑计划',sourcesUpdated:'更新期次资料',recordingAnalysis:'原片分析',
     productionRequested:'提交制作',analysisModel:'分析模型调用',creativeModel:'创意模型调用',copyModel:'文案模型调用',transcription:'本地转写',
     voiceSynthesis:'配音合成请求',render:'成片渲染',videoGeneration:'AI 生视频请求',distribution:'账号排期',publishResult:'发布结果',
     approve:'通过审核',reject:'退回审核',reopen:'重新审核',resubmit:'重新送审',replaceMedia:'更换成片',retry:'重试制作',retryDistribution:'重试分发',
-    qualityReview:'成片质量审核',cancel:'取消',changeDestination:'更换发布账号',budgetAdjusted:'调整积分预算',budgetRetry:'按新预算重试'};
+    qualityReview:'成片质量审核',cancel:'取消',changeDestination:'更换发布账号',budgetAdjusted:'调整积分预算',budgetRetry:'按新预算重试',generationRetry:'重新制作'};
   function usageMeasures(item){
     const amounts=(values)=>Object.entries(values).map(([currency,value])=>currency+' '+value.toLocaleString(undefined,{maximumFractionDigits:6})).join('、');
     return [
@@ -108,7 +108,7 @@ export function createContentControls({document,main,context,request,notify,esca
     return appPath?`${appPath}api/files/${encodeURIComponent(item.id)}${preview?'/preview':''}`:'';
   }
   function materialList(items,group,removeAction){
-    if(!items?.length)return `<p class="project-material-empty">${group==='recording'?'暂未添加源录屏。':'暂未添加参考素材。'}</p>`;
+    if(!items?.length)return `<p class="project-material-empty">${group==='recording'?'暂未添加源视频。':'暂未添加参考素材。'}</p>`;
     return `<ul class="project-material-list">${items.map(item=>{
       const {name,type,label}=materialInfo(item);
       const image=type==='image'&&materialUrl(item,true);
@@ -181,10 +181,10 @@ export function createContentControls({document,main,context,request,notify,esca
         ${projectTab==='info'?projectIntakeSummary(project):projectTab==='sources'?`<div class="project-sources-body">
           <section class="project-source-section"><div class="detail-title"><h3>导入来源</h3>${button('intake','补充资料',project.id)}</div>
             ${sourceMarkup(project.intake?.sources,true)||'<p class="project-material-empty">还没有导入来源。</p>'}</section>
-          <div class="detail-title"><h3>参考素材与源录屏</h3>${button('edit','编辑资料',project.id)}</div>
+          <div class="detail-title"><h3>参考素材与源视频</h3>${button('edit','编辑资料',project.id)}</div>
           <div class="project-material-grid">
             <section class="project-source-section"><h4>参考素材</h4>${materialList(project.files,'reference')}</section>
-            <section class="project-source-section"><h4>源录屏</h4>${materialList(project.recordings,'recording')}</section>
+            <section class="project-source-section"><h4>源视频</h4>${materialList(project.recordings,'recording')}</section>
           </div></div>`:
           `<div class="detail-title"><h3>关联计划</h3>${button('project-usage','查看项目用量',project.id)}</div>
           ${linked.length?linked.map(plan=>`<a class="project-linked-plan" href="#campaigns/${esc(plan.id)}"><strong>${esc(plan.name)}</strong><small>${esc(statusLabels[plan.state]||plan.state)}${plan.projectRevision?' · 使用资料第 '+esc(plan.projectRevision)+' 版':''}</small></a>`).join(''):'<p class="muted">这个项目还没有推广计划。</p>'}
@@ -230,7 +230,7 @@ export function createContentControls({document,main,context,request,notify,esca
   function campaignSource(plan,group,run){
     const project=projects.find(item=>item.id===plan.projectId);
     if(run?.replaced)return '已更换成片';
-    if(group?.kind==='recording')return project?.recordings?.find(file=>file.id===group.fileId)?.name||'项目源录屏';
+    if(group?.kind==='recording')return project?.recordings?.find(file=>file.id===group.fileId)?.name||'项目源视频';
     if(group?.kind==='existing'){
       if(!group.asset)return '成片版本待确认';
       const clip=campaignMedia.find(batch=>batch.id===group.asset.batchId)?.clips.find(item=>item.purpose===group.asset.purpose);
@@ -247,11 +247,12 @@ export function createContentControls({document,main,context,request,notify,esca
       if(days&&days!==day)return '';
       const slots=plan.rules.filter(rule=>rule.day===day).map(rule=>({rule,run:runByRule.get(rule.id)}));
       const waiting=slots.filter(({run})=>run?.reviewable).length;
+      const recoverable=slots.filter(({run})=>run?.recoverGeneration).length;
       const state=waiting?'awaiting_review':slots.some(({run})=>['failed','expired','missed','rejected','needs_material'].includes(run?.status))?'有排期待处理':
         slots.length&&slots.every(({run})=>run?.status==='completed')?'completed':slots.some(({run})=>run)?'部分已执行':
         slots.some(({rule})=>rule.enabled)?'等待制作':'尚未制作';
       const groups=(plan.productions?.[index]||[]).map(group=>({group,rows:slots.filter(({rule,run})=>
-        group.accounts.some(account=>account.id===rule.accountId)&&!run?.replaced)})).filter(item=>item.rows.length);
+        group.accounts.some(account=>account.id===rule.accountId)&&!run?.replaced&&!run?.remade)})).filter(item=>item.rows.length);
       const used=new Set(groups.flatMap(item=>item.rows.map(({rule})=>rule.id)));
       const productions=groups.concat(slots.filter(({rule})=>!used.has(rule.id)).map(row=>({group:null,rows:[row]})));
       return `<article class="campaign-period">
@@ -263,7 +264,7 @@ export function createContentControls({document,main,context,request,notify,esca
           const eligible=group?.accounts.length>1?rows.filter(({run})=>run?.reviewable&&run.productionId===group.id):[];
           return `<section class="campaign-production">
             <div class="campaign-production-head"><div><strong>${rows.length>1?'共用 1 条成片':'独立成片'}</strong>
-              <small>${esc([rows[0]?.run?.replaced?'已替换成片':sources[group?.kind]||'AI 生视频',group?.format||plan.video?.ratio,group?.language==='auto'?'按账号国家':group?.language].filter(Boolean).join(' · '))}</small></div>
+              <small>${esc([rows[0]?.run?.remade?'重新制作':rows[0]?.run?.replaced?'已替换成片':sources[group?.kind]||'AI 生视频',group?.format||plan.video?.ratio,group?.language==='auto'?'按账号国家':group?.language].filter(Boolean).join(' · '))}</small></div>
               <div><small>内容来源</small><strong>${esc(campaignSource(plan,group,rows[0]?.run))}</strong></div>
               ${eligible.length?button('review-group',`审核本组 ${eligible.length} 个排期`,group.id,true):''}</div>
             ${rows.map(({rule,run})=>{
@@ -271,15 +272,15 @@ export function createContentControls({document,main,context,request,notify,esca
               const time=run?.publishAt?formatDate?.(run.publishAt,run.zone||rule.zone):plannedTime(rule);
               return `<div class="campaign-slot"><div><strong>${esc(accountName(run?.accountId||rule.accountId))}</strong>
                 ${run?.error?`<p class="form-error">${esc(run.error)}</p>`:''}
-                ${run?.budgetRetries?.length?`<details><summary>积分重试记录</summary><ul class="campaign-retry-history">${run.budgetRetries.map(attempt=>`<li>${esc(formatDate?.(attempt.at,rule.zone)||'')} · ${esc(attempt.error)}</li>`).join('')}</ul></details>`:''}
+                ${run?.budgetRetries?.length?`<details><summary>制作重试记录</summary><ul class="campaign-retry-history">${run.budgetRetries.map(attempt=>`<li>${esc(formatDate?.(attempt.at,rule.zone)||'')} · ${esc(attempt.error)}</li>`).join('')}</ul></details>`:''}
                 ${run?.credits!=null?`<small>${esc(run.credits)} 积分报价</small>`:''}
                 ${run?.creative?.summary?`<details><summary>查看本次创意</summary><p>${esc(run.creative.summary)}</p></details>`:''}</div>
                 <time>${esc(time||'待确认')}</time>${campaignStatus(status)}
-                ${run?`<div class="campaign-slot-actions">${run.budgetFailure&&!staticExperience?`<button type="button" class="text-button" data-content-action="campaign-budget" data-id="${esc(run.id)}">调整并重试</button>`:''}
+                ${run?`<div class="campaign-slot-actions">${run.recoverGeneration&&!staticExperience?`<button type="button" class="text-button" data-content-action="campaign-budget" data-id="${esc(run.id)}">${run.budgetFailure?'调整并重试':'重新制作'}</button>`:''}
                   <a class="text-button" href="#automation/${esc(rule.id)}/${esc(run.id)}">${run.reviewable?'审核排期':'查看执行'}</a></div>`:''}</div>`;
             }).join('')}</section>`;
         }).join('')}
-        ${updateDays.includes(day)?`<div class="campaign-period-actions">${button('refresh-period','更新本期',day)}</div>`:''}
+        ${updateDays.includes(day)||recoverable>1&&!staticExperience?`<div class="campaign-period-actions">${updateDays.includes(day)?button('refresh-period','更新本期',day):''}${recoverable>1&&!staticExperience?button('retry-period','重试本期失败制作',day):''}</div>`:''}
       </article>`;
     }).join('');
   }
@@ -331,7 +332,7 @@ export function createContentControls({document,main,context,request,notify,esca
   }
   function renderCampaignDetail(panel,plan){
     const waiting=plan.runs.filter(run=>run.reviewable);
-    const blocked=plan.runs.filter(run=>run.budgetFailure);
+    const blocked=plan.runs.filter(run=>run.recoverGeneration);
     const updateDays=refreshableDays(plan);
     const tabs=[['schedule','期次与执行'],['settings','计划设置'],['usage','用量记录']];
     panel.innerHTML=`<header class="project-record-head">
@@ -353,8 +354,8 @@ export function createContentControls({document,main,context,request,notify,esca
       <div class="project-record-body" id="campaign-tab-panel" role="tabpanel" aria-labelledby="campaign-tab-${campaignTab}">
         ${campaignTab==='schedule'?`${waiting.length?`<div class="workflow-notice warning"><div><strong>有 ${waiting.length} 个账号排期待审核</strong>
           <p>审核通过后，所选账号将按排期发布。</p></div>${button('campaign-pending','查看待审核',waiting[0].day||plan.rules.find(rule=>rule.id===waiting[0].ruleId)?.day,true)}</div>`:''}
-          ${blocked.length&&!staticExperience?`<div class="workflow-notice warning"><div><strong>${blocked.length} 个账号排期因积分或报价失败</strong>
-            <p>可以调整预算并重新报价，再选择要重试的排期。</p></div>${button('campaign-budget','调整并选择重试')}</div>`:''}
+          ${blocked.length&&!staticExperience?`<div class="workflow-notice warning"><div><strong>${blocked.length} 个账号排期可以重新制作</strong>
+            <p>${plan.state==='finished'?'原计划已没有后续排期，仍可以处理以下失败记录。':''}选择要重试的排期，核对报价和发布时间后确认。</p></div>${button('campaign-budget','选择失败排期')}</div>`:''}
           <div class="detail-title"><h3>内容排期 <small>· ${esc(plan.count)} 期 · ${esc(plan.totalSlots)} 个账号排期</small></h3>
             <label class="campaign-period-filter">筛选期次<select data-campaign-day aria-label="筛选期次">${option(0,'全部期次',campaignDay)}${plan.entries.map((_,index)=>option(index+1,`第 ${index+1} 期`,campaignDay)).join('')}</select></label></div>
           <div data-campaign-periods>${campaignPeriods(plan,campaignDay)}</div>`:
@@ -418,8 +419,8 @@ export function createContentControls({document,main,context,request,notify,esca
         </details>
       </section><aside class="workflow-aside project-edit-materials">
         <section><h3>参考素材</h3><div data-project-files></div>
-          ${uploadField('referenceUpload','添加参考素材','.jpg,.jpeg,.png,.webp,.mp4,.mov,.mp3,.wav')}</section>
-        <section><h3>源录屏</h3><div data-source-files></div>${uploadField('recordingUpload','添加源录屏','.mp4,.mov')}</section>
+          ${uploadField('referenceUpload','添加参考素材',projectImageFormats+',.mp4,.mov,.mp3,.wav')}</section>
+        <section><h3>源视频</h3><div data-source-files></div>${uploadField('recordingUpload','添加源视频','.mp4,.mov')}</section>
       </aside></div>${dialogError}
       ${footer(button('close','取消'),submitButton(project.id?'保存资料':'创建项目'))}</form>`,
       {subtitle:subtitle(project)||'填写主要资料，其他内容可稍后补充。'});
@@ -465,7 +466,7 @@ export function createContentControls({document,main,context,request,notify,esca
     const mode=context().mode,route=page,templates=await request('projects/templates',undefined,mode);
     if(mode!==context().mode||route!==context().page)return;
     const previous=project.intake?.sources||[];
-    intakeForm={project,mode,kind,templates,industry:project.intake?.industry||'',documents:[],notes:'',urls:'',edits:new Map(),
+    intakeForm={project,mode,kind,templates,industry:project.intake?.industry||'',documents:[],pictures:[],notes:'',urls:'',edits:new Map(),
       chosen:kind==='rework'?previous.map((_,index)=>index).slice(0,12):[]};
     renderIntake();
   }
@@ -483,6 +484,19 @@ export function createContentControls({document,main,context,request,notify,esca
     const total=intakeForm.documents.length+intakeLinks(form.elements.urls.value).length+Number(Boolean(form.elements.notes.value.trim()));
     const label=total?`已添加 ${total} / 12 项资料`:'三种来源可一起提交';
     if(status.textContent!==label)status.textContent=label;
+    const submit=form.querySelector('button[type="submit"]');
+    submit.textContent=!total&&intakeForm.pictures.length?(intakeForm.kind==='append'?'保存参考图片':'填写项目资料'):
+      intakeForm.kind==='append'?'整理新增资料':'整理资料';
+  }
+  function paintIntakePictures(){
+    const target=dialog.querySelector('[data-intake-pictures]');
+    target.hidden=!intakeForm.pictures.length;
+    target.innerHTML=materialList(intakeForm.pictures,'intake','remove-intake-picture');
+    updateIntakeCount(target.closest('form'));
+  }
+  function intakePictureIds(){
+    const {project,pictures}=intakeForm;
+    return [...(project.fileIds||project.files?.map(item=>item.id)||[]),...pictures.map(item=>item.id)];
   }
   function paintIntakeDocuments(){
     const target=dialog.querySelector('[data-intake-documents]');
@@ -528,6 +542,11 @@ export function createContentControls({document,main,context,request,notify,esca
           <section class="intake-source-card" aria-labelledby="intake-notes-title">
             <h4 id="intake-notes-title"><label for="intake-notes">粘贴文字</label></h4>
             <textarea id="intake-notes" name="notes" rows="3" maxlength="12000" placeholder="粘贴产品介绍、功能说明或其他补充资料">${esc(data.notes)}</textarea>
+          </section>
+          <section class="intake-source-card" aria-labelledby="intake-picture-title">
+            <div class="intake-source-heading"><h4 id="intake-picture-title">参考图片</h4>${uploadField('intakePictures','添加图片',projectImageFormats,'intake-picture-help')}</div>
+            <p class="field-note" id="intake-picture-help">支持 JPG、PNG、WebP 和 AVIF。随项目保存，可用于后续创作。</p>
+            <div data-intake-pictures hidden></div>
           </section>`}
       </section><aside class="workflow-aside"><h3>行业模板</h3>
         <label>按行业整理<select name="industry">${option('','自动推荐',data.industry)}${data.templates.map(item=>option(item.id,item.label,data.industry)).join('')}</select></label>
@@ -536,7 +555,7 @@ export function createContentControls({document,main,context,request,notify,esca
       </aside></div>${dialogError}
       ${footer(button('close','取消'),(data.kind==='new'?button('manual-project','手动填写'):'')+submitButton(rework?'整理所选来源':append?'整理新增资料':'整理资料'))}</form>`,
       {subtitle:subtitle(data.project)||'导入已有文档、网页或文字，整理后可逐项核对。'});
-    paintIntakeTemplate();paintIntakeDocuments();
+    paintIntakeTemplate();paintIntakeDocuments();if(!rework)paintIntakePictures();
   }
   const reviewSignature=item=>JSON.stringify([item.value,item.status,item.evidence,item.alternatives]);
   function rememberReview(form){
@@ -608,6 +627,7 @@ export function createContentControls({document,main,context,request,notify,esca
       </section><aside class="workflow-aside"><h3>本次使用的来源</h3>
         ${result.industryLabel?`<p class="field-note">${esc(result.industryLabel)}</p>`:''}${sourceMarkup(result.sources)}
         ${(result.warnings||[]).map(text=>`<p class="field-note">${esc(text)}</p>`).join('')}
+        ${intakeForm.pictures.length?`<h3>随项目保存的参考图片</h3>${materialList(intakeForm.pictures,'intake')}`:''}
       </aside></div>${dialogError}
       ${footer(button('back-intake','上一步'),submitButton(project.id?'保存所选修改':'创建项目'))}</form>`,
       {subtitle:project.id?'只保存你选中的修改，已有计划继续使用原资料版本。':'核对整理结果后再创建项目。'});
@@ -628,7 +648,7 @@ export function createContentControls({document,main,context,request,notify,esca
   function selectedProject(form){return projects.find(p=>p.id===form.elements.projectId.value);}
   function sourceChoices(form,plan={}){
     const current=selectedProject(form);
-    form.elements.sourceFile.innerHTML=option('','请选择源录屏',plan.production?.fileId)+
+    form.elements.sourceFile.innerHTML=option('','请选择源视频',plan.production?.fileId)+
       (current?.recordings||[]).map(file=>option(file.id,file.name,plan.production?.fileId)).join('');
   }
   function updateSource(form){
@@ -678,7 +698,7 @@ export function createContentControls({document,main,context,request,notify,esca
       const groups=preview.productions[index]||[];
       return `<fieldset><legend>第 ${index+1} 期 · ${esc(entry.theme)}</legend>
         <label>本期制作方式<select data-period-kind name="kind-${index}">${option('','沿用计划',override)}${sourceOptions(override)}</select></label>
-        <label${kind==='recording'?'':' hidden'} data-period-recording>源录屏<select name="file-${index}">${option('','沿用计划',chosen?.fileId)}${recordings.map(file=>option(file.id,file.name,chosen?.fileId)).join('')}</select></label>
+        <label${kind==='recording'?'':' hidden'} data-period-recording>源视频<select name="file-${index}">${option('','沿用计划',chosen?.fileId)}${recordings.map(file=>option(file.id,file.name,chosen?.fileId)).join('')}</select></label>
         <div data-period-existing${kind==='existing'?'':' hidden'}>
           ${!revisions.length?'<p class="field-note">该项目暂无已审核成片。可先在内容制作中审核成片，或改选其他制作方式。</p>':''}
           ${groups.map((group,g)=>`<label>${esc(group.accounts.map(a=>accountName(a.id)).join('、'))}<select name="asset-${index}-${g}">${option('','选择已审核成片',assetValue(group.asset))}${revisions.map(asset=>option(assetValue(asset.reference),asset.label,assetValue(group.asset))).join('')}</select></label>`).join('')}
@@ -698,37 +718,46 @@ export function createContentControls({document,main,context,request,notify,esca
     updateSource(form);
     return preview;
   }
-  function planPreviewMarkup(value,preview,recordings,revisions){
-    const configured=preview.productions;
+  function planPreviewMarkup(value,preview,recordings,revisions,editable=true){
+    const configured=preview.productions||[];
+    const plannedName=id=>{
+      if(editable)return accountName(id);
+      const account=preview.accounts?.find(item=>item.id===id);
+      return account?`${account.platform||''} · ${account.name}`:accountName(id);
+    };
     const sourceLabel=group=>{
-      if(group.kind==='recording')return recordings.find(file=>file.id===group.fileId)?.name||'待选择源录屏';
-      if(group.kind==='existing')return revisions.find(item=>assetValue(item.reference)===assetValue(group.asset))?.label||'待选择已审核成片';
+      if(group.kind==='recording')return recordings.find(file=>file.id===group.fileId)?.name||'待选择源视频';
+      if(group.kind==='existing')return revisions.find(item=>assetValue(item.reference)===assetValue(group.asset))?.label||
+        (group.asset?`已选成片 · 第 ${group.asset.revision} 版`:'待选择已审核成片');
       return preview.modelName||value.video?.model;
     };
-    const periodMarkup=value.entries.map((entry,index)=>{
-      const period=value.production?configured[index]||[]:value.accountIds.map(id=>({kind:'ai',accounts:[{id}],format:value.video?.ratio,language:value.language}));
+    const periodMarkup=(value.entries||[]).map((entry,index)=>{
+      const period=value.production?configured[index]||[]:(value.accountIds||[]).map(id=>({kind:'ai',accounts:[{id}],format:value.video?.ratio,language:value.language}));
       const schedule=preview.schedule?.[index];
       return `<details class="workflow-preview-period"${index===0?' open':''}><summary>第 ${index+1} 期 · ${esc(entry.theme)}</summary>
+      <p>${esc(entry.idea)} </p>
       <p>${period.length} 条成片 · ${period.reduce((total,group)=>total+group.accounts.length,0)} 个账号排期${schedule?' · 制作时间 '+esc(schedule.startsAt.replace('T',' ')):''}</p>
-      ${staticExperience?'':`<button type="button" class="text-button" data-content-action="plan-field" data-id="period-topics-${index}">设置本期作品标签</button>`}
+      ${staticExperience||!editable?'':`<button type="button" class="text-button" data-content-action="plan-field" data-id="period-topics-${index}">设置本期作品标签</button>`}
       <div class="workflow-schedule">${period.map((group,g)=>`<section><strong>${esc(group.accounts.length>1?'共用成片 '+(g+1):'成片 '+(g+1))}</strong>
       <small>${esc([sources[group.kind],sourceLabel(group),group.format,group.language==='auto'?'按账号国家':group.language].filter(Boolean).join(' · '))}</small>
       ${group.accounts.map(({id})=>{
         const release=schedule?.releases.find(item=>item.accountId===id);
         const copy=entry.copyByAccount?.[id];
         const topics=preview.topicPreviews?.[index]?.[id];
+        const cover=value.accountDistribution?.[id];
         const time=release?.valid?`<time datetime="${esc(release.publishLocal)}">${esc(release.publishLocal.replace('T',' '))}</time>`:
           '<span class="field-note">发布时间待确认</span>';
-        return `<div><span>${esc(accountName(id))}
+        return `<div><span>${esc(plannedName(id))}
           ${copy?.title?`<small class="campaign-copy-preview">${esc(topics?.title??copy.title)}</small>`:''}
           ${copy?.description?`<small class="campaign-copy-preview">${esc(topics?.description??copy.description)}</small>`:''}
           ${topics?.fixed?.length?`<small class="campaign-topics">固定标签 ${esc(topicText(topics.fixed))}</small>`:''}
-          ${topics?.mode==='auto'&&topics.fixed.length<5?'<small>成片后按内容与账号推荐话题</small>':''}</span>
-          <span class="workflow-preview-release">${time}<button type="button" class="text-button" data-content-action="plan-field" data-id="publish-${esc(id)}">账号排期设置</button>
-          <button type="button" class="text-button" data-content-action="plan-field" data-id="copy-title-${index}-${esc(id)}">编辑本期文案</button></span></div>`;
+          ${topics?.mode==='auto'&&topics.fixed.length<5?'<small>成片后按内容与账号推荐话题</small>':''}
+          ${!editable?`<small>${copy?.title?'':'文案由 AI 补齐 · '}${cover?.coverMode==='custom'?'使用所选封面':cover?.coverMode==='none'?'留空封面':'沿用成片封面'}</small>`:''}</span>
+          <span class="workflow-preview-release">${time}${editable?`<button type="button" class="text-button" data-content-action="plan-field" data-id="publish-${esc(id)}">账号排期设置</button>
+          <button type="button" class="text-button" data-content-action="plan-field" data-id="copy-title-${index}-${esc(id)}">编辑本期文案</button>`:''}</span></div>`;
       }).join('')}</section>`).join('')}</div></details>`;
     }).join('');
-    return `<div class="workflow-preview-meta"><span>${esc(value.zone)}</span><span class="badge ${value.policy==='review'?'orange':'gray'}">${esc(policy(value.policy))}</span></div>
+    return `<div class="workflow-preview-meta"><span>${esc(value.zone)}</span>${value.policy?`<span class="badge ${value.policy==='review'?'orange':'gray'}">${esc(policy(value.policy))}</span>`:''}</div>
       ${(preview.missing||[]).map(label=>`<p class="form-error">待补充：${esc(label)}</p>`).join('')}
       ${(preview.issues||[]).map(issue=>`<p class="form-error">${esc(issue)}</p>`).join('')}
       ${periodMarkup}${(preview.warnings||[]).map(note=>`<p class="field-note">${esc(note)}</p>`).join('')}`;
@@ -771,7 +800,7 @@ export function createContentControls({document,main,context,request,notify,esca
             <label>制作方式<select name="productionKind">${sourceOptions(plan.production?.kind||'legacy',!plan.production)}</select></label>
             <label data-source-section="ai recording existing">成片画幅<select name="productionFormat">${['16:9','9:16'].map(x=>option(x,x,plan.production?.format||'9:16')).join('')}</select></label>
           </div>
-          <label data-source-section="recording">源录屏<select name="sourceFile"></select></label>
+          <label data-source-section="recording">源视频<select name="sourceFile"></select></label>
           <div class="campaign-share-setting" data-source-section="ai recording existing">
             <label class="check-field"><input name="share" type="checkbox"${plan.production?.share?' checked':''}>符合条件的跨平台账号共用成片</label>
             <p class="field-note">市场、定位、受众、语言和画幅需匹配。同一平台的不同账号分别制作。</p>
@@ -927,16 +956,16 @@ export function createContentControls({document,main,context,request,notify,esca
       ${details([['剩余账号排期',plan.remaining],['已预留 / 总积分',plan.totalCredits!=null?`${plan.reservedCredits} / ${plan.totalCredits}`:null],['发布方式',policy(plan.policy)],['账号',plan.accountIds.map(accountName).join('、')]])}</div>
       ${dialogError}${footer(button('close','取消'),submitButton(enable?'确认启用':'确认暂停'))}</form>`,{subtitle:plan.projectName,compact:true});
   }
-  function openCampaignBudget(plan,selectedId='',previous){
-    const eligible=plan.runs.filter(run=>run.budgetFailure);
-    const selected=new Set(previous?.runIds??(selectedId?[selectedId]:[]));
+  function openCampaignBudget(plan,selectedIds=[],previous){
+    const eligible=plan.runs.filter(run=>run.recoverGeneration);
+    const selected=new Set(previous?.runIds??selectedIds);
     const maxCredits=previous?.maxCredits??plan.maxCredits,totalCredits=previous?.totalCredits??plan.totalCredits;
     dialogData={entity:'campaign-budget-preview',plan,mode:context().mode};
-    show('调整积分预算',`<form class="automation-form workflow-form"><div class="workflow-body workflow-split">
+    show(selected.size?'重新制作所选排期':'预算与制作重试',`<form class="automation-form workflow-form"><div class="workflow-body workflow-split">
       <section><h3>视频生成预算</h3>
         ${input('maxCredits','单条生成积分上限',maxCredits,'number','required min="1" max="2000000000" step="1"')}
         ${input('totalCredits','计划总积分上限',totalCredits,'number','required min="1" max="2000000000" step="1"')}
-        <p class="field-note">当前已预留 ${esc(plan.reservedCredits??0)} 积分。新上限应用于后续未提交的生成。</p>
+        <p class="field-note">当前已预留 ${esc(plan.reservedCredits??0)} 积分。先前已提交的生成仍计入计划预算。新上限应用于后续生成。</p>
         ${eligible.length?input('planned',`新的发布时间（${plan.zone}，可选）`,previous?.planned,'datetime-local'):''}
         ${eligible.length?'<p class="field-note">留空沿用各账号的原排期。原时间已过时，请为本次所选项填写新的未来时间。</p>':''}
       </section><aside class="workflow-aside"><h3>选择要重试的排期</h3>
@@ -945,7 +974,7 @@ export function createContentControls({document,main,context,request,notify,esca
           <span><strong>第 ${esc(run.day)} 期 · ${esc(accountName(run.accountId))}</strong>
             <small>${esc(budgetReasons[run.budgetFailure]||run.error)}${run.credits!=null?' · 上次报价 '+esc(run.credits)+' 积分':''}</small>
             <small>原定发布 ${esc(formatDate?.(run.publishAt,run.zone)||'待确认')}</small></span></label>`).join('')}</div>`
-          :'<p class="field-note">当前没有因积分或报价失败、可在此重试的排期。</p>'}
+          :'<p class="field-note">当前没有可重新提交制作的排期。</p>'}
         <p class="field-note">可以只保存预算。勾选排期后会重新获取报价，再由你确认。</p>
       </aside></div>${dialogError}${footer(button('close','取消'),submitButton('预览调整'))}</form>`,{subtitle:plan.name,wide:true});
   }
@@ -966,12 +995,12 @@ export function createContentControls({document,main,context,request,notify,esca
         <span class="badge blue">${items[0].reuse?'复用已有生成 · 0 积分':esc(items[0].credits)+' 积分 · '+items.length+' 个排期'}</span></div>
         <ul class="campaign-budget-destinations">${items.map(item=>`<li><strong>${esc(accountName(item.accountId))}</strong>
           <span>${esc(formatDate?.(item.publishAt,item.zone)||'待确认')} · ${esc(policy(item.policy))}</span></li>`).join('')}</ul></section>`).join('')}</div>
-        <p class="field-note">提交前会再次报价。报价高于本次确认金额时，排期会等待重新确认。</p>`:'<p class="field-note">本次只更新预算。</p>'}
+        <p class="field-note">提交前会再次报价。报价高于本次确认金额时，排期会等待重新确认。重试后按原发布方式处理，请核对各账号的时间和审核要求。</p>`:'<p class="field-note">本次只更新预算。</p>'}
       </div>${dialogError}${footer(button('campaign-budget-back','返回调整'),preview.token?submitButton(groups.size?'确认并重试所选排期':'保存预算'):'')}</form>`,
     {subtitle:data.plan.name,wide:true});
   }
   function openGroupReview(id,chosen=[]){
-    const selected=detail.runs.filter(run=>run.productionId===id&&run.reviewable&&!run.replaced);
+    const selected=detail.runs.filter(run=>run.productionId===id&&run.reviewable&&!run.replaced&&!run.remade);
     if(!selected.length)return;
     const {recording,generationId,theme}=selected[0];
     const mode=context().mode;
@@ -1012,7 +1041,7 @@ export function createContentControls({document,main,context,request,notify,esca
       <h3>选择更新范围</h3>
       ${days.map(day=>`<fieldset class="campaign-review-account"><legend>第 ${day} 期 · ${esc(plan.entries[day-1].theme)}</legend>
         <label class="check-field"><input name="days" value="${day}" type="checkbox"${chosen.includes(day)?' checked':''}>更新本期</label>
-        ${plan.productions?.[day-1]?.some(group=>group.kind==='recording')?`<label>源录屏<select name="file-${day}">${option('','沿用原录屏',previous?.files?.[day])}${(project?.recordings||[]).map(file=>option(file.id,file.name,previous?.files?.[day])).join('')}</select></label>`:''}
+        ${plan.productions?.[day-1]?.some(group=>group.kind==='recording')?`<label>源视频<select name="file-${day}">${option('','沿用原片',previous?.files?.[day])}${(project?.recordings||[]).map(file=>option(file.id,file.name,previous?.files?.[day])).join('')}</select></label>`:''}
       </fieldset>`).join('')}
       ${!days.length?'<p class="field-note">暂无可更新的期次。</p>':'<p class="field-note">已开始制作的期次继续使用原资料。</p>'}
       </section><aside class="workflow-aside"><h3>应用新版资料</h3>
@@ -1050,20 +1079,83 @@ export function createContentControls({document,main,context,request,notify,esca
         (preview.ready?'<button type="submit" name="refreshAction" value="confirm" class="button primary">确认更新所选期次</button>':''))}</form>`,
       {subtitle:detail?.name||'',wide:true});
   }
-  function renderAgentCard(card,index,active){if(!card)return '';const entity=card.entity, label=entity==='project'?'项目':'推广计划';if(card.kind==='saved')return `<div class="inner-card automation-chat-card"><h3>${esc(card.name)}</h3><a class="text-button" href="#${entity==='project'?'projects':'campaigns'}/${esc(card.id)}">查看${label}</a></div>`;
-    if(card.kind==='list')return `<div class="inner-card automation-chat-card"><h3>${label}列表</h3>${card.items.map(item=>`<div class="automation-chat-row"><a class="text-button" href="#${entity==='project'?'projects':'campaigns'}/${esc(item.id)}">${esc(item.name)}</a>${item.state?` · ${esc(statusLabels[item.state]||item.state)}`:''}${item.facts?`<p class="content-copy">${esc(item.facts)}</p>`:''}
-      ${(item.runs||[]).map(run=>`<p><a class="text-button" href="#automation/${esc(run.ruleId)}/${esc(run.id)}">${esc(run.theme)} · ${esc(accountName(run.accountId))} · ${esc(statusLabels[run.status]||run.status)}</a>${run.error?`<br>${esc(run.error)}`:''}</p>`).join('')}</div>`).join('')}<a class="text-button" href="#${entity==='project'?'projects':'campaigns'}">查看全部</a></div>`;
+  function renderAgentCard(card,index,active){
+    if(!card)return '';
+    const isProject=card.entity==='project',label=isProject?'项目':'推广计划',route=isProject?'projects':'campaigns';
+    const panel=(title,body)=>`<div class="inner-card automation-chat-card"><h3>${esc(title)}</h3>${body}</div>`;
+    const confirm=text=>card.ready?`<button type="button" class="button primary" data-action="content-confirm" data-id="${index}">${esc(text)}</button>`:'';
+    if(card.kind==='saved')return panel(card.name,`<a class="text-button" href="#${route}/${esc(card.id)}">查看${label}</a>`);
+    if(card.kind==='list')return panel(label+'列表',`${card.items.map(item=>`<div class="automation-chat-row">
+      <a class="text-button" href="#${route}/${esc(item.id)}">${esc(item.name)}</a>${item.state?` · ${esc(statusLabels[item.state]||item.state)}`:''}
+      ${item.facts?`<p class="content-copy">${esc(item.facts)}</p>`:''}
+      ${item.intake?details([['资料来源',item.intake.sources.map(source=>source.name).join('、')],
+        ['待补或待核对',item.intake.fields.filter(field=>['missing','check'].includes(field.status)).map(field=>field.label).join('、')]]):''}
+      ${item.usage?usageReport(item.usage,false):''}
+      ${(item.runs||[]).map(run=>{
+        const next=run.recoverGeneration?'可重做视频':run.retryable?'可重试分发':run.canReplaceMedia?'可换片':run.status==='unknown'?'先核对原任务':'';
+        return `<p><a class="text-button" href="#automation/${esc(run.ruleId)}/${esc(run.id)}">${esc(run.theme)} · ${esc(accountName(run.accountId))} · ${esc(statusLabels[run.status]||run.status)}</a>
+          ${next?`<small> · ${esc(next)}</small>`:''}${run.error?`<br>${esc(run.error)}`:''}</p>`;
+      }).join('')}${item.runCount>item.runs?.length?`<p class="field-note">共 ${esc(item.runCount)} 条匹配，当前显示最近 ${item.runs.length} 条。</p>`:''}</div>`).join('')}
+      <a class="text-button" href="#${route}">查看全部</a>`);
     if(!active)return '';
-    if(card.kind==='action')return `<div class="inner-card automation-chat-card"><h3>${card.action==='enable'?'启用':'暂停'}推广计划</h3><p>${esc(card.name)}</p>${details([['剩余排期',card.remaining],['总积分上限',card.totalCredits],['发布方式',policy(card.policy)],['账号',card.accountIds?.map(accountName).join('、')]])}<p class="field-note">${card.action==='enable'?'启用即授权后续自动生成；自动发布模式无需逐条发布确认。':'已开始的执行仍可在任务记录中取消。'}</p><button class="button primary" data-action="content-confirm" data-id="${index}">确认${card.action==='enable'?'启用':'暂停'}</button></div>`;
-    const p=card.proposal||{};const rows=entity==='project'?Object.entries(projectLabels).map(([key,label])=>[label,p[key]]):Object.entries(planLabels).map(([key,label])=>[label,key==='projectId'?card.projectName||p[key]:key==='language'?(p[key]==='auto'?'按账号国家':p[key]):key==='frequency'?(p[key]?p[key]==='daily'?'每天':'每周':''):key==='policy'?(p[key]?policy(p[key]):''):p[key]]);
-    return `<div class="inner-card automation-chat-card"><h3>${label}草稿</h3>${details(rows)}${entity==='project'?`${fileChips(card.files)}${card.recordings?.length?'<h4>源录屏</h4>'+fileChips(card.recordings):''}`:`${details([['目标账号',(card.accounts||[]).map(a=>`${a.platform||''} · ${a.name}`).join('、')],['模型',card.modelName||p.video?.model],['画幅 / 清晰度 / 时长',p.video?.model?`${p.video.ratio||'—'} · ${p.video.resolution||'—'} · ${p.video.duration===-1?'自动':p.video.duration?`${p.video.duration} 秒`:'—'}`:''],['账号排期数',card.slots],['制作数',card.productions?.length?card.productions.flat().length:card.slots]])}${displayEntries(p.entries)}${productionList(card.productions)}`}${card.missing?.length?`<p class="field-note">待补充：${esc(card.missing.join('、'))}</p>`:''}${(card.issues||[]).map(x=>`<p class="form-error">${esc(x)}</p>`).join('')}${card.ready?`<button class="button primary" data-action="content-confirm" data-id="${index}">确认保存${label}</button>`:''}</div>`;
+    const messages=(items=[],css='field-note')=>items.map(item=>`<p class="${css}">${esc(item)}</p>`).join('');
+    if(card.kind==='intake'){
+      const fieldStatus={found:'已提取',missing:'待补充',check:'有冲突，待核对'};
+      return panel(card.action==='append'?'补充项目资料':card.action==='rework'?'重新整理项目资料':'导入项目资料',`<div data-agent-intake>
+        ${details([['项目',card.name],['行业模板',card.industryLabel]])}
+        ${card.sources?.length?`<details><summary>资料来源（${card.sources.length}）</summary>${card.sources.map(source=>`<p>${esc(source.name)}${source.error?' · '+esc(source.error):source.limited?' · 已读取部分内容':''}</p>`).join('')}</details>`:''}
+        ${messages(card.warnings)}${messages(card.missing)}
+        ${(card.fields||[]).map(field=>`<details class="project-evidence" data-agent-intake-field="${esc(field.key)}"${field.key==='name'||field.status==='check'?' open':''}>
+          <summary>${esc(field.label)} · ${esc(fieldStatus[field.status]||field.status)}</summary>
+          ${field.before&&field.before!==field.value?`<p>当前资料 ${esc(field.before)}</p>`:''}
+          <label class="check-field"><input type="checkbox"${field.selected?' checked':''}>保存此项</label>
+          ${textarea('value','核对后的内容',field.value,field.max)}
+          ${[...(field.evidence||[]),...(field.alternatives||[])].map(item=>`<p class="field-note">${esc(item.sourceName||'原文')} · ${esc(item.quote||item.value)}</p>`).join('')}
+        </details>`).join('')}${confirm('确认保存所选资料')}</div>`);
+    }
+    if(card.kind==='action'){
+      const preview=card.preview;
+      if(card.action==='budget'){
+        return panel('核对预算与重试范围',`<p>${esc(card.name)}</p>${details([['单条积分上限',`${preview.before.maxCredits} → ${preview.limits.maxCredits}`],
+          ['计划总积分上限',`${preview.before.totalCredits} → ${preview.limits.totalCredits}`],['已预留积分',preview.reserved],['本次重试报价',preview.credits]])}
+          ${messages(preview.issues,'form-error')}
+          ${preview.items.map(item=>`<p>第 ${esc(item.day)} 期 · ${esc(accountName(item.accountId))} · ${esc(formatDate?.(item.publishAt,item.zone)||'待确认')} · ${esc(policy(item.policy))}</p>`).join('')}
+          ${preview.items.length?'<p class="field-note">提交前会再次核对报价。重试沿用各账号的发布审核方式。</p>':''}
+          ${confirm(preview.items.length?'确认并重试所选排期':'确认更新预算')}`);
+      }
+      if(card.action==='refresh'){
+        return panel('核对未制作期次',`<p>${esc(card.name)}</p>${preview.changes.map(item=>`<section class="campaign-update-card">
+          <h4>第 ${esc(item.day)} 期 · ${esc(item.theme)}</h4>${details([['项目资料版次',`${item.from} → ${item.to}`],
+          ['更新资料',item.fields.join('、')],['更新定位',item.accounts.join('、')]])}
+          ${productionList([item.groups])}${messages(item.warnings)}${item.issue?messages([item.issue],'form-error'):''}</section>`).join('')}
+          ${confirm('确认更新所选期次')}`);
+      }
+      const action=card.action==='enable'?'启用':'暂停';
+      return panel(action+'推广计划',`<p>${esc(card.name)}</p>${details([['剩余排期',card.remaining],['总积分上限',card.totalCredits],['发布方式',policy(card.policy)],['账号',card.accountIds?.map(accountName).join('、')]])}
+        <p class="field-note">${card.action==='enable'?(card.policy==='auto'?'启用后按计划制作并自动提交发布。':'启用后按计划制作，发布前仍需人工审核。'):'已开始的执行可在任务记录中管理。'}</p>${confirm('确认'+action)}`);
+    }
+    const p=card.proposal||{};
+    if(isProject){
+      return panel('项目草稿',`${details(Object.entries(projectLabels).map(([key,name])=>[name,p[key]]))}
+        ${fileChips(card.files)}${card.recordings?.length?'<h4>源视频</h4>'+fileChips(card.recordings):''}
+        ${messages(card.missing)}${messages(card.issues,'form-error')}${confirm('确认保存项目')}`);
+    }
+    const rows=Object.entries(planLabels).map(([key,name])=>[name,key==='projectId'?card.projectName||p[key]:
+      key==='language'&&p[key]==='auto'?'按账号国家':key==='frequency'&&p[key]?p[key]==='daily'?'每天':'每周':key==='policy'&&p[key]?policy(p[key]):p[key]]);
+    return panel(card.action==='copy'?'下一阶段推广计划草稿':'推广计划草稿',`${details([...rows,
+      ['目标账号',(card.accounts||[]).map(a=>`${a.platform||''} · ${a.name}`).join('、')],['视频模型',card.modelName||p.video?.model],
+      ['AI 视频规格',p.video?.model?[p.video.ratio,p.video.resolution,p.video.duration===-1?'自动时长':p.video.duration&&p.video.duration+' 秒'].filter(Boolean).join(' · '):''],
+      ['账号排期数',card.slots],['制作数',card.productions?.length?card.productions.flat().length:card.slots],
+      ['话题设置',topicModes[p.topicSettings?.mode]]])}
+      ${planPreviewMarkup(p,card,card.recordings||[],card.versions||[],false)}${confirm('确认保存推广计划')}`);
   }
   document.addEventListener('click',async event=>{const control=event.target.closest('[data-content-action]');if(!control||busy||control.disabled)return;const {contentAction:action,id}=control.dataset;try{
     if(action==='close'){dialog.close();return;}
     if(action==='preview-project-asset'){
       const recording=control.dataset.group==='recording';
       const project=projects.find(item=>item.id===selection);
-      const items=dialog.contains(control)?(recording?sourceFiles:files):(recording?project?.recordings:project?.files);
+      const items=control.dataset.group==='intake'?intakeForm?.pictures:
+        dialog.contains(control)?(recording?sourceFiles:files):(recording?project?.recordings:project?.files);
       openMaterial(items?.find(item=>item.id===id),control);return;
     }
     if(action==='remove-file'||action==='remove-source'){
@@ -1076,8 +1168,9 @@ export function createContentControls({document,main,context,request,notify,esca
     }
     if(action==='positioning'){await editPositioning(id);return;}
     if(action==='review-group'){openGroupReview(id);return;}
-    if(action==='campaign-budget'){if(detail)openCampaignBudget(detail,id);return;}
-    if(action==='campaign-budget-back'){openCampaignBudget(dialogData.plan,'',dialogData.body);return;}
+    if(action==='campaign-budget'){if(detail)openCampaignBudget(detail,id?[id]:[]);return;}
+    if(action==='retry-period'){if(detail)openCampaignBudget(detail,detail.runs.filter(run=>run.day===Number(id)&&run.recoverGeneration).map(run=>run.id));return;}
+    if(action==='campaign-budget-back'){openCampaignBudget(dialogData.plan,[],dialogData.body);return;}
     if(action==='group-review-back'){openGroupReview(dialogData.productionId,dialogData.chosen);return;}
     if(action==='source-update-back'){openSourceUpdate(detail,0,dialogData.body);return;}
     if(action==='refresh-sources'||action==='refresh-period'){openSourceUpdate(detail,Number(id)||0);return;}
@@ -1139,7 +1232,11 @@ export function createContentControls({document,main,context,request,notify,esca
     }
     if(action==='new'){if(page==='projects')await openIntake();else await editPlan();return;}
     if(action==='intake'||action==='rework'){const project=projects.find(item=>item.id===id);await openIntake(project,action==='rework'?'rework':'append');return;}
-    if(action==='manual-project'){editProject(intakeForm.project);return;}
+    if(action==='manual-project'){editProject({...intakeForm.project,files:[...(intakeForm.project.files||[]),...intakeForm.pictures]});return;}
+    if(action==='remove-intake-picture'){
+      intakeForm.pictures=intakeForm.pictures.filter(item=>item.id!==id);
+      paintIntakePictures();dialog.querySelector('[name="intakePictures"]').focus();return;
+    }
     if(action==='remove-intake-doc'){
       const index=intakeForm.documents.findIndex(item=>item.fileId===id);
       intakeForm.documents=intakeForm.documents.filter(item=>item.fileId!==id);
@@ -1231,6 +1328,23 @@ export function createContentControls({document,main,context,request,notify,esca
     }
     if(form?.dataset.contentForm==='intake'){
       if(field.name==='industry')paintIntakeTemplate();
+      if(field.name==='intakePictures'&&field.files?.length){
+        const items=Array.from(field.files);
+        field.value='';
+        if(items.length+intakePictureIds().length>9){error('每个项目最多添加 9 个参考素材。');return;}
+        if(items.some(item=>materialInfo(item).type!=='image')){error('请选择 JPG、PNG、WebP 或 AVIF 图片。');return;}
+        clearError();setBusy(true);
+        const current=intakeForm,failures=[];
+        try{
+          for(const item of items){
+            try{current.pictures.push(await upload(item));}
+            catch(failure){failures.push(item.name+'：'+failure.message);}
+          }
+          if(current!==intakeForm||!form.isConnected)return;
+          paintIntakePictures();
+          if(failures.length)error(failures.join('；'));
+        }finally{setBusy(false);}
+      }
       if(field.name==='intakeUpload'&&field.files?.length){
         const items=Array.from(field.files);
         field.value='';
@@ -1319,6 +1433,15 @@ export function createContentControls({document,main,context,request,notify,esca
       const urls=intakeLinks(urlText);
       const sources=kind==='rework'?chosen.map(index=>project.intake.sources[index]).filter(Boolean):
         [...(notes.trim()?[{kind:'notes',notes}]:[]),...documents,...urls.map(url=>({kind:'url',url}))];
+      if(!sources.length&&intakeForm.pictures.length){
+        if(!project.id){editProject({...project,files:intakeForm.pictures});return;}
+        setBusy(true);
+        try{
+          await request('projects/save',{id:project.id,revision:project.revision,fileIds:intakePictureIds()},data.mode);
+          dialog.close();notify('参考图片已保存。');await refresh();
+        }catch(failure){error(failure.message);}finally{setBusy(false);}
+        return;
+      }
       if(!sources.length||sources.length>12){error('请添加 1～12 份文档、链接或粘贴文字。');return;}
       const {id,revision}=intakeForm.project;
       const key=JSON.stringify([industry,sources]);
@@ -1414,6 +1537,7 @@ export function createContentControls({document,main,context,request,notify,esca
       const {id,revision}=intakeForm.project;
       route='projects/save';
       body={id,revision,intakeId:data.result.id,confirmedFields};
+      if(intakeForm.pictures.length)body.fileIds=intakePictureIds();
     }
     else if(data.entity==='project'){route='projects/save';body={...Object.fromEntries(new document.defaultView.FormData(form)),fileIds:files.map(f=>f.id),recordingFileIds:sourceFiles.map(f=>f.id),id:data.id,revision:data.revision};delete body.referenceUpload;delete body.recordingUpload;}
     else if(data.entity==='campaign'){
@@ -1435,7 +1559,7 @@ export function createContentControls({document,main,context,request,notify,esca
     const matches=projects.filter(project=>project.name.toLowerCase().includes(query));
     list.innerHTML=matches.length?matches.map(project=>`<button type="button" class="content-list-row${creationProject===project.id?' selected':''}"
       aria-pressed="${creationProject===project.id}" data-content-action="creation-select" data-id="${esc(project.id)}"><strong>${esc(project.name)}</strong>
-      <small>${project.recordings?.length ? `${project.recordings.length} 段项目录屏` : '可上传录屏'}</small></button>`).join('')
+      <small>${project.recordings?.length ? `${project.recordings.length} 段源视频` : '可上传源视频'}</small></button>`).join('')
       :`<p class="empty-note">${projects.length?'没有找到匹配的项目。':'创建项目后即可开始制作。'}</p>${projects.length?'':'<a class="button" href="#projects">打开项目管理</a>'}`;
   }
   async function renderCreation(){
@@ -1444,7 +1568,7 @@ export function createContentControls({document,main,context,request,notify,esca
     const [,requested,batchId]=document.defaultView.location.hash.slice(1).split('/');
     recordings?.unmount();
     main.innerHTML=`<section class="page content-page creation-page${requested?'':' creation-list-open'}">
-      <div class="page-title account-page-heading"><div><h1>内容制作</h1><p>从项目录屏制作短视频，查看草稿、成片与历史版本。</p></div></div>
+      <div class="page-title account-page-heading"><div><h1>内容制作</h1><p>用商品实拍、软件录屏、服务演示或游戏实机视频制作短片。</p></div></div>
       <div class="content-layout">
         <aside class="panel content-list-panel"><h2>制作项目</h2>
           <input type="search" aria-label="查找项目" placeholder="查找项目" data-creation-search value="${esc(creationQuery)}"><div class="content-scroll" data-creation-projects><p class="loading">正在读取项目…</p></div></aside>
@@ -1461,8 +1585,8 @@ export function createContentControls({document,main,context,request,notify,esca
       renderCreationRows();
       if(!project){panel.innerHTML='<p class="empty-note recording-empty">还没有项目。<a href="#projects">创建项目</a>后即可开始制作。</p>';return;}
       panel.innerHTML=`<header class="project-record-head">${button('creation-list','‹ 制作项目')}
-        <div class="project-record-title"><div><h2 tabindex="-1" data-creation-heading>${esc(project.name)}</h2><p>录屏成片</p></div></div>
-        ${button('creation-new','新建录屏成片',project.id,true)}</header><div class="recording-board" data-creation-board></div>`;
+        <div class="project-record-title"><div><h2 tabindex="-1" data-creation-heading>${esc(project.name)}</h2><p>素材成片</p></div></div>
+        ${button('creation-new','新建成片',project.id,true)}</header><div class="recording-board" data-creation-board></div>`;
       void recordings?.mount(panel.querySelector('[data-creation-board]'),project,mode,requested===project.id?batchId:undefined);
     }catch(error){
       if(panel.isConnected){

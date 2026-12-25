@@ -12,7 +12,7 @@ const shared = [
 ];
 export const projectTemplates = [
   { id: 'software', label: '软件 / SaaS', name: 'BIAI Agent', facts: '整理项目资料、制作内容，并按社媒账号安排发布。', audience: '海外社媒运营人员和软件推广团队', fields: [
-    field('featureStatus', '已上线功能', true, '已上线项目管理、录屏成片和推广排期', 1000),
+    field('featureStatus', '已上线功能', true, '已上线项目管理、素材成片和推广排期', 1000),
     field('workflow', '典型操作流程', false, '上传工作台录屏 → 确认成片草稿 → 制作视频'),
     field('productVersion', '产品版本', false, '工作台 1.0', 80),
     field('pricing', '价格或订阅套餐', false, '填写已公开的价格、币种、周期和权益')

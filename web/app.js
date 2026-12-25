@@ -453,10 +453,10 @@ function renderAgent() {
     <div class="agent-intro" hidden><div class="welcome-mark"><img src="${appPath}brand/biai-logo-256.png" srcset="${appPath}brand/biai-logo-512.png 2x" width="142" height="142" alt=""></div><h1>今天想做什么？</h1></div>
     <div class="chat-scroll" id="chat-scroll" aria-live="polite"></div>
     <div class="composer-wrap"><div id="attached"></div><p id="upload-status" class="field-note" role="status" hidden></p>
-    <input type="file" id="attachment-files" accept=".jpg,.jpeg,.png,.webp,.mp4,.mov,.mp3,.wav" multiple hidden>
+    <input type="file" id="attachment-files" accept=".jpg,.jpeg,.png,.webp,.avif,.mp4,.mov,.mp3,.wav,.docx,.pdf,.md,.markdown,.txt" multiple hidden>
     <form id="composer" class="composer">
       <textarea name="message" rows="2" maxlength="2000" aria-label="给 BIAI Agent 发消息" placeholder="描述你的任务，或上传素材…" aria-describedby="composer-tab-hint"></textarea>
-      <div class="composer-actions"><button type="button" data-action="upload" class="attach" title="上传图片、视频或音频" aria-label="添加文件">${icon('clip', 21)}<span>添加文件</span></button>
+      <div class="composer-actions"><button type="button" data-action="upload" class="attach" title="上传图片、视频、音频或项目文档" aria-label="添加文件">${icon('clip', 21)}<span>添加文件</span></button>
       <span id="composer-tab-hint" class="tab-hint">按 <kbd>Tab</kbd> 填入示例</span>
       <button class="send" aria-label="发送消息" title="发送消息">${icon('send', 23)}</button></div>
     </form></div>
@@ -561,7 +561,7 @@ function attachmentList(files, removable = false) {
   if (!Array.isArray(files) || !files.length) return '';
   return `<div class="attachment-list">${files.map((file, index) => {
     const url = `${appPath}api/files/${encodeURIComponent(file.id)}`;
-    const image = /\.(jpg|jpeg|png|webp)$/i.test(file.name);
+    const image = /\.(jpg|jpeg|png|webp|avif)$/i.test(file.name);
     const symbol = image ? 'image' : /\.(mp4|mov)$/i.test(file.name) ? 'video' : /\.(mp3|wav)$/i.test(file.name) ? 'audio' : 'link';
     return `<span class="attachment-chip"><a href="${url}" download><span class="attachment-thumb" aria-hidden="true">${icon(symbol, 18)}${image ? `<img src="${url}/preview" alt="" loading="lazy" decoding="async">` : ''}</span><span>${esc(file.name)}</span></a>${removable ? `<button class="icon-button" type="button" data-action="remove-file" data-index="${index}" aria-label="移除 ${esc(file.name)}">${icon('close', 13)}</button>` : ''}</span>`;
   }).join('')}</div>`;
@@ -585,13 +585,9 @@ async function uploadAttachments(input) {
     for (const file of files) {
       reportUpload(`正在上传 ${file.name}…`);
       try {
-        if (!file.size || file.size > 100 * 1024 * 1024) throw new Error('请选择非空且不超过 100 MB 的文件。');
-        const response = await fetch(`${appPath}api/files`, {
-          method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) }, body: file
-        });
-        if (response.status === 401) return loginRequired();
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || '上传未完成，请重试。');
+        const kind=/\.(docx|pdf|md|markdown|txt)$/i.test(file.name)?'document':'media';
+        const result=await uploadProjectFile(file,kind);
+        if(!result?.id)return;
         state.attachments.push(result);
         renderAttached();
       } catch (error) { errors.push(`${file.name}：${error.message}`); }
@@ -631,21 +627,21 @@ function renderChat() {
     return;
   }
   const latestAutomation = state.chat.findLast(item => ['draft','saved'].includes(item.automation?.kind));
-  const latestContent=Object.fromEntries(['project','campaign'].map(entity=>[entity,state.chat.findLast(item=>item.operations?.entity===entity&&['draft','action','saved'].includes(item.operations.kind))]));
+  const latestContent=Object.fromEntries(['project','campaign'].map(entity=>[entity,state.chat.findLast(item=>item.operations?.entity===entity&&['draft','action','intake','saved'].includes(item.operations.kind))]));
   box.innerHTML = chatForDisplay().map(entry => {
     if (entry.type === 'user') return `<div class="message user"><div class="bubble">${esc(entry.text)}${attachmentList(entry.files)}</div><div class="avatar user-avatar">${icon('accounts', 17)}</div></div>`;
     if (entry.automation) {
       if (entry.automation.kind === 'draft' && latestAutomation !== entry) return '';
       return assistant(`<p>${esc(entry.text)}</p>${automationControls.renderAgentCard(entry.automation, state.chat.indexOf(entry), latestAutomation === entry)}`);
     }
-    if(entry.operations){const active=latestContent[entry.operations.entity]===entry;if(!active&&['draft','action'].includes(entry.operations.kind))return '';return assistant(`<p>${esc(entry.text)}</p>${contentControls.renderAgentCard(entry.operations,state.chat.indexOf(entry),active)}`);}
+    if(entry.operations){const active=latestContent[entry.operations.entity]===entry;if(!active&&['draft','action','intake'].includes(entry.operations.kind))return '';return assistant(`<p>${esc(entry.text)}</p>${contentControls.renderAgentCard(entry.operations,state.chat.indexOf(entry),active)}`);}
     if (entry.recordingCard) {
       const card = entry.recordingCard;
       const open = (id, title) => `<button class="button quiet" data-action="open-recording-agent" data-project="${esc(card.projectId)}" data-id="${esc(id)}">${esc(title)}</button>`;
       if (card.kind === 'list') return assistant(`<p>${esc(entry.text)}</p><div class="detail-actions">${card.batches.map(batch => open(batch.id, batch.fileName)).join('')}</div>`);
       if (state.chat.findLast(item => item.recordingCard?.kind === 'draft') !== entry) return '';
       const detail = [card.projectName, card.fileName, { auto: '跟随原片', 'zh-CN': '简体中文', en: '英语' }[card.language], card.goals].filter(Boolean).join(' · ');
-      return assistant(`<p>${esc(entry.text)}</p><p class="field-note">${esc(detail)}</p>${card.confirmed ? open(card.id, '查看录屏分析') : card.ready ? `<button class="button primary" data-action="confirm-recording-agent" data-id="${esc(card.id)}">确认分析录屏</button>` : ''}`);
+      return assistant(`<p>${esc(entry.text)}</p><p class="field-note">${esc(detail)}</p>${card.confirmed ? open(card.id, '查看原片分析') : card.ready ? `<button class="button primary" data-action="confirm-recording-agent" data-id="${esc(card.id)}">确认分析源视频</button>` : ''}`);
     }
     if (entry.type === 'generation') return assistant(renderGenerationDraft(state.drafts.get(entry.id)));
     if (entry.type === 'result') return assistant(resultCard(entry.id, entry.intent));
@@ -812,7 +808,7 @@ function renderPublicationDraft(draft) {
   const cover = draft.recording ? draft.recordingCover ? recordingMediaUrl(draft.recording, 'cover') : '' : video?.coverUrl;
   return `<form class="inner-card publish-form" data-id="${draft.id}" data-form="publication">
     <div class="card-header"><span class="card-icon">${icon('tasks')}</span><div><h3>发布确认</h3><p>检查发布账号、标题和时间。</p></div>${badge(live ? '将发布到所选账号' : '待确认', live ? 'orange' : 'purple')}</div>
-    <div class="draft-media">${thumbnail(cover)}<span><strong>${draft.recording ? '已审核的录屏成片' : '已选生成视频'}</strong><small>${draft.recording ? `第 ${draft.recording.revision} 版` : `视频可用至 ${dateFormat(video?.expiresAt, draft.zone)}`}</small></span></div>
+    <div class="draft-media">${thumbnail(cover)}<span><strong>${draft.recording ? '已审核成片' : '已选生成视频'}</strong><small>${draft.recording ? `第 ${draft.recording.revision} 版` : `视频可用至 ${dateFormat(video?.expiresAt, draft.zone)}`}</small></span></div>
     <label>目标账号<select name="accountId" required><option value="">请选择目标账号</option>${state.accounts.filter(mayPublish).map(item => `<option value="${item.id}"${selected(item.id, draft.accountId)}>${esc(item.platform)} · ${esc(item.name)} · ${esc(accountCountry(item).label)}${accountTagControls.tagsFor(item).length ? ' · ' + esc(accountTagControls.tagsFor(item).map(tag => tag.name).join(' / ')) : ''}</option>`).join('')}</select></label>
     <label><span class="field-heading">发布标题 ${draft.recording ? '' : '<button class="text-button" type="button" data-action="fill-title">AI 补齐</button>'}</span><input name="title" maxlength="100" required placeholder="输入发布标题" value="${esc(draft.title)}"></label>
     <label data-description${account?.platform === 'YouTube' ? '' : ' hidden'}>视频描述<textarea name="description" rows="2" maxlength="1000" placeholder="可选">${esc(draft.description)}</textarea></label>
@@ -1291,7 +1287,7 @@ function renderSettings() {
     ${settingsCard('social', 'accounts', 'Smart BIAI 社媒', '查看已连接的社媒账号并发布视频。', `<label>App ID<input name="appId" required maxlength="160" value="${esc(social.appId)}" placeholder="输入 Smart BIAI App ID"></label>${secret('accessToken', social.hasSecret, 'Access Token')}`)}
     ${settingsCard('video', 'image', 'Smart BIAI 图片与视频生成', '使用同一应用密钥，读取已开通的生图和视频模型。', secret('apiKey', video.hasSecret, 'API Key'))}
     ${settingsCard('ai', 'agent', '对话 AI', '选择帮你理解指令和撰写文案的 AI。', `<fieldset class="mode" aria-label="对话模型服务"><label><input type="radio" name="provider" value="deepseek"${provider === 'deepseek' ? ' checked' : ''}> DeepSeek</label><label><input type="radio" name="provider" value="doubao"${provider === 'doubao' ? ' checked' : ''}> 豆包</label></fieldset><label>模型 ID<input name="model" required maxlength="160" value="${esc(ai.model)}" placeholder="填入账号已开通的模型 ID"></label>${secret('apiKey', ai.hasSecret, 'API Key')}`)}
-    ${settingsCard('tts', 'agent', '豆包语音 2.0', '用于录屏成片的旁白。', secret('apiKey', tts.hasSecret, '语音 API Key'),
+    ${settingsCard('tts', 'agent', '豆包语音 2.0', '为素材成片配音。', secret('apiKey', tts.hasSecret, '语音 API Key'),
       `<div class="settings-actions"><button class="button" type="button" data-action="sync-tts-voices">同步音色</button><p class="field-note" data-tts-voice-status role="status">${esc(ttsCatalogText(tts.catalog))}</p></div><p class="field-note">同步豆包官方公开目录。通过当前密钥试听或合成成功后，音色会标记为已验证。</p>`)}
     </div>${renderStorageSettings(storage)}<form class="panel timezone-card" data-form="settings" data-name="preferences"><div><h2>默认时区</h2><p>新建预约时会默认使用这个时区。</p></div><label class="sr-only" for="zone-setting">默认时区</label><select id="zone-setting" name="zone">${zoneOptions(defaultZone())}</select><button class="button" type="submit">保存</button><p class="form-error" role="alert" hidden></p></form>
   </section>`;
@@ -1354,12 +1350,15 @@ async function confirmAutomationDraft(index, control) {
 
 async function confirmContentDraft(index,control) {
   const card=state.chat[index]?.operations;
-  if(!card||!['draft','action'].includes(card.kind)||!card.ready||state.formBusy||state.intentBusy||!state.conversation)return;
+  if(!card||!['draft','action','intake'].includes(card.kind)||!card.ready||state.formBusy||state.intentBusy||!state.conversation)return;
+  const fields=card.kind==='intake'?Object.fromEntries([...control.closest('[data-agent-intake]').querySelectorAll('[data-agent-intake-field]')]
+    .filter(field=>field.querySelector('input').checked).map(field=>[field.dataset.agentIntakeField,field.querySelector('textarea').value])):undefined;
+  if(card.kind==='intake'&&!card.projectId&&!fields.name?.trim()){notify('请填写并勾选项目名称。');return;}
   state.formBusy++;control.disabled=true;
   try {
     if(!await flushConversation())return;
     const {id,revision}=state.conversation;
-    const result=await request('content/confirm',{conversationId:id,revision,id:card.id,version:card.version,entity:card.entity});
+    const result=await request('content/confirm',{conversationId:id,revision,id:card.id,version:card.version,entity:card.entity,confirmedFields:fields});
     await applyAgentResponse({protocol:'agent.v1',conversation:result.conversation});renderChat();
   }catch(error){
     if(error.status===409){try{await applyAgentResponse({protocol:'agent.v1',conversation:await request(`conversations/${state.conversation.id}`)});renderChat();}catch{/* Keep the current draft. */}}
@@ -1410,6 +1409,10 @@ async function sendMessage(message, { mediaType, referenceFiles, understood, cho
       }
       return;
     }
+    if(files.some(file=>/\.(docx|pdf|md|markdown|txt)$/i.test(file.name))){
+      textEntry('文档已保存。可在「项目管理」导入，或配置对话 AI 后在这里整理。');
+      return;
+    }
     const intent = normalizeGenerationIntent(value, understood ?? await request('agent', { message: value, history, fileIds: files.map(file => file.id) }), { mediaType });
     if (state.chat !== chat) return;
     if (intent.needsMediaChoice) {
@@ -1428,7 +1431,7 @@ async function sendMessage(message, { mediaType, referenceFiles, understood, cho
       const id = crypto.randomUUID();
       const model = chooseModel(state.imageModels, intent.model);
       if (!model) { textEntry(state.issues.image || '当前没有可用的生图模型，请检查连接设置。'); return; }
-      if (files.some(file => !/\.(png|jpg|jpeg|webp)$/i.test(file.name))) { textEntry('生图参考素材请使用 PNG、JPEG 或 WebP 图片。'); return; }
+      if (files.some(file => !/\.(png|jpg|jpeg|webp|avif)$/i.test(file.name))) { textEntry('生图参考素材请使用 PNG、JPEG、WebP 或 AVIF 图片。'); return; }
       state.drafts.set(id, { id, kind: 'image', parameters: { model: model.id, prompt: intent.prompt || value, n: intent.n || 1,
         ...(model.spec === 'size' ? { size: model.sizes[0], quality: model.qualities[0] } : { ratio: model.ratios.includes(intent.ratio) ? intent.ratio : model.ratios[0], resolution: model.resolutions[0] }) },
         links: [], files, intent });

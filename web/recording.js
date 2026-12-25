@@ -109,7 +109,7 @@ export function createRecordingControls({ document, request, upload, escape: esc
       if (tab) renderSource(surface, active);
     }
     if (!content.hidden) {
-      const markup = !active ? '<p class="empty-note recording-empty">还没有制作记录。选择项目录屏或上传新录屏，就可以开始分析。</p>'
+      const markup = !active ? '<p class="empty-note recording-empty">还没有制作记录。选用项目里的源视频，或上传一段新视频开始制作。</p>'
         : `${board ? visibleCount : summary}${cards}${visibleDrafts ? summary + visibleDrafts : ''}${!clips.length && state.filter ? '<p class="empty-note recording-empty">当前批次没有符合此状态的成片。</p>' : ''}${footer}`;
       if (state.clipMarkup !== markup) {
         content.innerHTML = markup;
@@ -203,31 +203,32 @@ export function createRecordingControls({ document, request, upload, escape: esc
 
   const sharedStatus = `<p class="form-error" data-recording-error role="alert" hidden></p><p class="field-note" role="status" data-recording-progress></p><p class="field-note" data-recording-evidence></p>`;
   const player = `<div class="recording-player" data-recording-player hidden><h3></h3><video playsinline controls preload="metadata"></video></div>`;
+  const sourceVideoSummary = '上传一段商品实拍、软件录屏、服务演示或游戏实机视频，按用途准备短片。';
   function sourceFields(project, batch) {
     const files = [...(project.recordings ?? [])];
     if (batch?.sourceFileId && !files.some(file => file.id === batch.sourceFileId)) files.push({id: batch.sourceFileId, name: batch.fileName});
-    return `${files.length ? `<label>项目源录屏<select name="projectFile"><option value="">上传新录屏</option>${files.map(file => `<option value="${esc(file.id)}" ${batch?.sourceFileId === file.id ? 'selected' : ''}>${esc(file.name)}</option>`).join('')}</select></label>` : ''}
-      <label data-recording-upload ${batch?.sourceFileId ? 'hidden' : ''}>上传录屏<input ${files.length ? '' : 'required'} type="file" name="recording" accept="video/mp4,video/quicktime,.mp4,.mov"><small class="field-note">支持 MP4 和 MOV，单个文件不超过 100 MB。</small></label>
-      <label>想制作的用途（可选，每行一个）<textarea name="goals" rows="2" maxlength="600" placeholder="例如：完整操作教程"></textarea></label>
+    return `${files.length ? `<label>项目源视频<select name="projectFile"><option value="">上传新视频</option>${files.map(file => `<option value="${esc(file.id)}" ${batch?.sourceFileId === file.id ? 'selected' : ''}>${esc(file.name)}</option>`).join('')}</select></label>` : ''}
+      <label data-recording-upload ${batch?.sourceFileId ? 'hidden' : ''}>上传源视频<input ${files.length ? '' : 'required'} type="file" name="recording" accept="video/mp4,video/quicktime,.mp4,.mov"><small class="field-note">支持 15 秒至 6 分钟、100 MB 以内的 MP4 或 MOV。</small></label>
+      <label>成片用途（可选，每行一个）<textarea name="goals" rows="2" maxlength="600" placeholder="例如：展示产品的一个卖点&#10;讲清完整使用步骤，或剪出一段实机高光"></textarea></label>
       <label>旁白语言<select name="language">${[['auto','跟随原片'],['zh-CN','简体中文'],['en','英语']].map(([key, label]) => `<option value="${key}" ${key === batch?.language ? 'selected' : ''}>${label}</option>`).join('')}</select></label>`;
   }
 
   function newSource(batch) {
     if (!visible() || state.surface === dialog || sourceDialog.open || busy) return;
-    sourceDialog.innerHTML = `<header class="workflow-head"><div><h2 id="recording-source-title">${batch ? '重新分析原片' : '新建录屏成片'}</h2><p>${esc(state.project.name)}</p></div><button class="button workflow-close" type="button" data-source-close aria-label="关闭">×</button></header>
+    sourceDialog.innerHTML = `<header class="workflow-head"><div><h2 id="recording-source-title">${batch ? '重新分析原片' : '新建成片'}</h2><p>${esc(state.project.name)}</p></div><button class="button workflow-close" type="button" data-source-close aria-label="关闭">×</button></header>
       <form class="automation-form workflow-form" data-recording-form>
-        <ol class="workflow-steps" aria-label="录屏成片流程"><li class="current" aria-current="step"><span>1</span>选择录屏</li><li><span>2</span>核对草稿</li><li><span>3</span>制作所选成片</li></ol>
+        <ol class="workflow-steps" aria-label="素材成片流程"><li class="current" aria-current="step"><span>1</span>选择源视频</li><li><span>2</span>核对成片草稿</li><li><span>3</span>制作所选视频</li></ol>
         <div class="workflow-body workflow-split"><section>${sourceFields(state.project, batch)}<p class="form-error" data-recording-error role="alert" hidden></p></section>
-        <aside class="workflow-aside"><h3>分析与选段</h3><p class="field-note">系统会根据口述、字幕和画面推荐成片用途。开始制作前，可核对原片时间码、修改选段和旁白。</p>
+        <aside class="workflow-aside"><h3>素材成片</h3><p class="field-note">${sourceVideoSummary}</p><p class="field-note">AI 根据口述、字幕和画面推荐选段和旁白。你可以回看原片、调整画幅和文案，确认后再制作。</p>
         ${batch ? `<p class="field-note">${esc(batch.fileName)}${Number.isFinite(batch.sourceDuration) ? ' · '+timecode(batch.sourceDuration) : ''}</p>` : ''}</aside></div>
-        <footer class="workflow-footer"><button class="button" type="button" data-source-close>取消</button><button class="button primary" type="submit">分析录屏</button></footer>
+        <footer class="workflow-footer"><button class="button" type="button" data-source-close>取消</button><button class="button primary" type="submit">分析源视频</button></footer>
       </form>`;
     sourceDialog.showModal();
   }
 
   async function loadHistory(current) {
     const progress = current.surface.querySelector('[data-recording-progress]');
-    progress.textContent = '读取录屏制作记录…';
+    progress.textContent = '读取成片记录…';
     try {
       const batches = await request(`projects/${current.project.id}/recordings`, undefined, current.mode);
       if (!visible(current)) return;
@@ -250,9 +251,9 @@ export function createRecordingControls({ document, request, upload, escape: esc
     if (!project) return;
     pauseMedia(state?.surface);
     const current = activate(dialog, project, mode, batchId);
-    dialog.innerHTML = `<div class="detail-title"><h2 id="recording-title">录屏成片</h2><button class="button quiet" data-recording-close>关闭</button></div><p class="field-note">${esc(project.name)} · 上传 MP4 或 MOV 录屏。可自动提取操作步骤、选段和旁白，也可手动修改。</p>
-      <form class="automation-form" data-recording-form>${sourceFields(project)}<div><button class="button primary" type="submit">分析录屏</button></div></form>
-      ${sharedStatus}<select aria-label="录屏制作批次" data-recording-select hidden></select>
+    dialog.innerHTML = `<div class="detail-title"><h2 id="recording-title">素材成片</h2><button class="button quiet" data-recording-close>关闭</button></div><p class="field-note">${esc(project.name)} · ${sourceVideoSummary}</p>
+      <form class="automation-form" data-recording-form>${sourceFields(project)}<div><button class="button primary" type="submit">分析源视频</button></div></form>
+      ${sharedStatus}<select aria-label="制作批次" data-recording-select hidden></select>
       <div class="recording-clips" data-recording-clips></div>${player}`;
     if (!dialog.open) dialog.showModal();
     return loadHistory(current);
@@ -261,9 +262,9 @@ export function createRecordingControls({ document, request, upload, escape: esc
   function mount(surface, project, mode, batchId = '') {
     if (state?.surface !== dialog) pauseMedia(state?.surface);
     const current = activate(surface, project, mode, batchId);
-    surface.innerHTML = `<div class="recording-toolbar"><label data-recording-batch-label hidden>制作批次<select data-recording-select aria-label="录屏制作批次" hidden></select></label>
+    surface.innerHTML = `<div class="recording-toolbar"><label data-recording-batch-label hidden>制作批次<select data-recording-select aria-label="制作批次" hidden></select></label>
       <button class="button quiet" type="button" data-recording-reanalyze hidden>重新分析原片</button></div>
-      <div class="project-tabs" role="tablist" aria-label="录屏制作内容">
+      <div class="project-tabs" role="tablist" aria-label="素材成片内容">
         <button type="button" id="recording-tab-clips" role="tab" aria-selected="true" aria-controls="recording-board-clips" data-recording-tab="clips">成片与草稿</button>
         <button type="button" id="recording-tab-source" role="tab" aria-selected="false" tabindex="-1" aria-controls="recording-board-source" data-recording-tab="source">原片与分析</button>
       </div><div class="recording-board-body">${sharedStatus}
@@ -300,8 +301,8 @@ export function createRecordingControls({ document, request, upload, escape: esc
     const surface = event.currentTarget;
     const file = form.elements.recording.files[0];
     const projectFile=form.elements.projectFile?.value;
-    if (!projectFile&&!file) {error('请选择已有源录屏或上传新录屏。', surface);return;}
-    if (!projectFile&&file.size > 100 * 1024 * 1024) { error(`录屏为 ${(file.size / 1024 / 1024).toFixed(1)} MB，请压缩到 100 MB 以内后重新选择。`, surface); return; }
+    if (!projectFile&&!file) {error('请选择已有源视频或上传一段新视频。', surface);return;}
+    if (!projectFile&&file.size > 100 * 1024 * 1024) { error(`源视频为 ${(file.size / 1024 / 1024).toFixed(1)} MB，请压缩到 100 MB 以内后重新选择。`, surface); return; }
     const current = state;
     busy = true;
     error('', surface);
@@ -326,7 +327,7 @@ export function createRecordingControls({ document, request, upload, escape: esc
       busy = false;
       form.elements.recording.disabled = false;
       submit.disabled = false;
-      submit.textContent = '分析录屏';
+      submit.textContent = '分析源视频';
       if (visible(current)) render();
     }
   }

@@ -107,12 +107,32 @@ export function createAutomation(db, dependencies) {
     catch (error) { db.exec('ROLLBACK'); throw error; }
   };
   const viewRule = row => ({ id: row.id, ...JSON.parse(row.spec), enabled: Boolean(row.enabled), nextAt: row.next_at, revision: row.revision, updated: row.updated });
+  function generationRecovery(row, rule, video, publication) {
+    if (row.status !== 'failed' || publication || !rule.content?.campaignId || !rule.video || rule.replacement) return null;
+    if (video?.status === 'unknown') return null;
+    if (['failed', 'expired'].includes(video?.status) || video?.expiresAt && video.expiresAt <= Math.max(row.publish_at ?? 0, now())) return 'regenerate';
+    if (budgetFailure(row) && !row.reserved_credits) return 'budget';
+    return !video && !row.reserved_credits ? 'start' : null;
+  }
+  function canReplaceMedia(row, rule, publication) {
+    if (!rule.content?.production) return false;
+    if (!publication) return ['needs_material','failed'].includes(row.status);
+    return ['awaiting_review','rejected'].includes(publication.status) ||
+      publication.status==='scheduled' && publication.canRevise && rule.policy==='review' ||
+      ['failed','missed'].includes(publication.status) && publication.canRetry===true;
+  }
+  function recoveryTime(value, zone, original) {
+    const planned=value?wallTime(value,zone):original;
+    if(!planned||planned<=now())fail(400,'原发布时间已过，或所选时间无效。请选择新的未来时间。');
+    return planned;
+  }
   const viewRun = row => {
     const rule = JSON.parse(row.spec);
     const video = !rule.media?.reference&&!rule.replacement&&rule.content?.production?.kind !== 'recording' && rule.content?.production?.kind !== 'existing'
       ? dependencies.video(row.generation_id, row.mode) : null;
-    const publication = ['publication', 'release', 'review'].includes(row.status) ? dependencies.publication(row.publication_id, row.mode) : null;
+    const publication = ['publication', 'release', 'review', 'failed'].includes(row.status) ? dependencies.publication(row.publication_id, row.mode) : null;
     const reviewable = publication?.status === 'awaiting_review';
+    const recoverGeneration = generationRecovery(row,rule,video,publication);
     return { id: row.id, ruleId: row.rule_id, name: rule.name, accountId: rule.accountId, policy: rule.policy, zone: rule.zone,
       title: row.approval ? JSON.parse(row.approval).title : rule.title, description: row.approval ? JSON.parse(row.approval).description : rule.description,
       scheduledAt: row.scheduled_at, publishAt: publication ? publication.planned : row.publish_at, status: publication?.status ?? row.status,
@@ -123,17 +143,20 @@ export function createAutomation(db, dependencies) {
       ...(rule.content ? { campaignId: rule.content.campaignId, projectId: rule.content.project?.id, theme: rule.content.theme,day:rule.content.day,
         creative: rule.creative || null, reservedCredits: row.reserved_credits } : {}),
       ...(row.status==='failed'&&rule.content?.campaignId&&!row.reserved_credits&&!publication&&budgetFailure(row)?{budgetFailure:budgetFailure(row)}:{}),
+      ...(recoverGeneration ? { recoverGeneration } : {}),
       ...(rule.budgetRetries?.length?{budgetRetries:rule.budgetRetries}:{}),
       ...(rule.distribution?{distribution:true,topics:rule.topics||[],coverMode:rule.coverMode||'inherit',coverFileId:rule.coverFileId,coverUrl:publication?.coverUrl,
         platform:rule.content?.target?.platform??publication?.account?.platform,topicNote:rule.topicNote,
         ...(publication?{publishedCopy:{title:publication.title,description:publication.description}}:{})}:{}),
       ...(rule.content?.production ? {productionId: rule.content.production.id, productionKind: rule.content.production.kind,
+        remade: rule.content.production.kind==='ai' && row.generation_id!==rule.content.production.id,
+        canReplaceMedia: canReplaceMedia(row,rule,publication),
         recording: rule.media?.reference ?? publication?.recording, recordingBatchId: rule.content.production.kind === 'recording' ? row.generation_id : null,
         platform:rule.content.target.platform } : {}),
       ...(rule.content?.production||rule.distribution ? {
         previousPublications: rule.previousPublications, resubmittable: publication?.status === 'rejected', replaced: Boolean(rule.replacement||rule.preferLatest||rule.redirected),
         reopenable:rule.policy==='review'&&publication?.status==='scheduled'&&publication.canRevise===true,
-        retryable:publication?.canRetry===true||!publication&&row.status==='failed'&&Boolean(rule.media||video?.status==='completed') } : {}) };
+        retryable:publication?.canRetry===true||!publication&&row.status==='failed'&&!recoverGeneration&&Boolean(rule.media||video?.status==='completed') } : {}) };
   };
   const list = (mode, id = '') => ({
     rules: (id ? [ruleById.get(id, mode)].filter(Boolean) : db.prepare('SELECT * FROM automation_rule WHERE mode=? ORDER BY updated DESC').all(mode)).map(viewRule),
@@ -254,8 +277,10 @@ export function createAutomation(db, dependencies) {
           .run(JSON.stringify(next),randomUUID(),planned,refreshMedia?'generating':'release',now(),row.id);
       } else if (!publication && body.action === 'retry' && row.status === 'needs_material') {
         requireConnection(row);
-        if(pinnedMedia(row))saveExecution(row,{...rule,preferLatest:true});
-        setRun(row, 'generating');
+        const planned=recoveryTime(body.planned,rule.zone,row.publish_at);
+        const next=pinnedMedia(row)?{...rule,preferLatest:true}:rule;
+        db.prepare("UPDATE automation_run SET spec=?,publish_at=?,status='generating',error=NULL,failure_code=NULL,updated=? WHERE id=?")
+          .run(JSON.stringify(next),planned,now(),row.id);
       } else if (body.action === 'approve' && publication?.status === 'awaiting_review') {
         requireConnection(row);
         const planned = body.planned == null ? publication.planned : wallTime(body.planned, rule.zone);
@@ -282,16 +307,15 @@ export function createAutomation(db, dependencies) {
     if (!Array.isArray(items) || !items.length || items.length>20 || new Set(items.map(item=>item?.id)).size!==items.length) fail(400,'请勾选需要通过的账号排期。');
     return transaction(()=>items.map(item=>{
       const row=getRun(item?.id,mode), rule=JSON.parse(row.spec);
-      if (rule.content?.campaignId!==campaignId || rule.content?.production?.id!==productionId || rule.replacement || rule.preferLatest || rule.redirected || !item.publicationId) fail(409,'请重新核对本组成片和排期。');
+      if (rule.content?.campaignId!==campaignId || rule.content?.production?.id!==productionId || row.generation_id!==productionId || rule.replacement || rule.preferLatest || rule.redirected || !item.publicationId) fail(409,'请重新核对本组成片和排期。');
       return reviewOne(mode,{id:row.id,publicationId:item.publicationId,action:'approve',actor});
     }));
   }
   async function replaceRecording(mode,body) {
     const before=getRun(body.id,mode), rule=JSON.parse(before.spec), content=rule.content;
     const publication=dependencies.publication(before.publication_id,mode);
-    const editable=publication?.status==='awaiting_review'||publication?.status==='rejected'||
-      publication?.status==='scheduled'&&publication.canRevise&&rule.policy==='review';
-    if(!content?.production||before.status!=='needs_material'&&!editable)fail(409,'该排期当前无法替换成片。');
+    if(!canReplaceMedia(before,rule,publication))fail(409,'该排期当前无法替换成片。');
+    recoveryTime(body.planned,rule.zone,publication?.planned??before.publish_at);
     requireConnection(before);
     const media=await dependencies.selectRecording(mode,content.project.id,body.recording);
     const fit=platformFit(content.target.platform,media);
@@ -300,13 +324,16 @@ export function createAutomation(db, dependencies) {
     return transaction(()=>{
       const latest=getRun(before.id,mode);
       if(latest.status!==before.status||latest.spec!==before.spec||latest.publication_id!==before.publication_id)fail(409,'排期已有更新，请刷新后重试。');
+      const current=dependencies.publication(latest.publication_id,mode);
+      if(current?.status!==publication?.status||!canReplaceMedia(latest,rule,current))fail(409,'发布状态已变化，请重新核对排期。');
+      const planned=recoveryTime(body.planned,rule.zone,current?.planned??latest.publish_at);
       requireConnection(latest);
       const next={...rule,replacement:media.reference,forceReview:Boolean(publication)||rule.forceReview,
         previousPublications:[...(rule.previousPublications||[]),...(publication?[publication.id]:[])]};
       delete next.media;
-      if(publication&&publication.status!=='rejected')dependencies.reviewPublication(publication.id,mode,{action:'supersede'});
-      db.prepare("UPDATE automation_run SET spec=?,publication_id=?,status='generating',approval=NULL,error=NULL,updated=? WHERE id=?")
-        .run(JSON.stringify(next),publication?randomUUID():latest.publication_id,now(),latest.id);
+      if(current&&['awaiting_review','scheduled'].includes(current.status))dependencies.reviewPublication(current.id,mode,{action:'supersede'});
+      db.prepare("UPDATE automation_run SET spec=?,publication_id=?,publish_at=?,status='generating',approval=NULL,error=NULL,failure_code=NULL,updated=? WHERE id=?")
+        .run(JSON.stringify(next),current?randomUUID():latest.publication_id,planned,now(),latest.id);
       dependencies.usage?.(mode,'replaceMedia',{...content,runId:before.id},{actor:body.actor});
       return viewRun(getRun(before.id,mode));
     });
@@ -361,12 +388,12 @@ export function createAutomation(db, dependencies) {
       const fit=platformFit(rule.content.target.platform,media);
       if(fit.error){setRun(row,'needs_material',fit.error);return;}
       const waiting = db.prepare(`SELECT 1 FROM automation_run WHERE mode=? AND
-        generation_id IN (SELECT value FROM json_each(?)) AND json_extract(spec,'$.content.target.platform')=?
+        json_extract(spec,'$.content.production.id') IN (SELECT value FROM json_each(?)) AND json_extract(spec,'$.content.target.platform')=?
         AND status IN ('pending','generating') AND json_type(spec,'$.media') IS NULL LIMIT 1`)
         .get(row.mode,JSON.stringify(rule.content.earlierPeers||[]),rule.content.target.platform);
       if(waiting){saveExecution(row,rule);return;}
       const others = db.prepare(`SELECT spec,publication_id,status FROM automation_run WHERE mode=? AND status<>'canceled' AND
-        generation_id IN (SELECT value FROM json_each(?)) AND json_type(spec,'$.media') IS NOT NULL`)
+        json_extract(spec,'$.content.production.id') IN (SELECT value FROM json_each(?)) AND json_type(spec,'$.media') IS NOT NULL`)
         .all(row.mode, JSON.stringify(rule.content.peers));
       if (others.some(other => {
         const peer = other.status==='publication'?dependencies.publication(other.publication_id,row.mode):null;
@@ -514,7 +541,7 @@ export function createAutomation(db, dependencies) {
           dependencies.generate({ ...quote.parameters, id: row.generation_id, credits: quote.credits }, row.mode);
           if(rule.content?.campaignId)dependencies.usage?.(row.mode,'videoGeneration',rule.content,
             {credits:quote.credits,model:quote.parameters.model,creditBasis:'quote'},'video:'+row.generation_id);
-          db.prepare('UPDATE automation_run SET reserved_credits=? WHERE id=?').run(quote.credits, row.id);
+          db.prepare('UPDATE automation_run SET reserved_credits=reserved_credits+? WHERE id=?').run(quote.credits, row.id);
           setRun(row, 'generating', null, quote.credits);
         });
       } else if (row.status === 'generating') {
@@ -576,18 +603,18 @@ export function createAutomation(db, dependencies) {
     return db.prepare("SELECT * FROM automation_rule WHERE mode=? AND json_extract(spec,'$.content.campaignId')=? ORDER BY json_extract(spec,'$.startsAt'),json_extract(spec,'$.accountId')").all(mode, campaignId);
   }
   function budgetTargets(mode, campaignId, runIds, planned) {
-    return runIds.map(id=>{
+    const targets=runIds.map(id=>{
       const row=getRun(id,mode),rule=JSON.parse(row.spec);
-      if(rule.content?.campaignId!==campaignId||!rule.video||row.status!=='failed'||!budgetFailure(row)||row.reserved_credits||
-          rule.replacement||dependencies.publication(row.publication_id,mode))fail(409,'所选排期已变化或无法按积分失败重试。');
-      requireConnection(row);
-      const publishAt=planned?wallTime(planned,rule.zone):row.publish_at;
-      if(!publishAt||publishAt<=now())fail(400,'所选排期的发布时间已过或无效，请选择新的未来时间。');
       const video=dependencies.video(row.generation_id,mode);
-      if(video&&(['failed','expired','unknown'].includes(video.status)||video.expiresAt&&video.expiresAt<=publishAt))
-        fail(409,'共用的视频生成任务已失败、过期或状态待确认。请先在视频生成任务中核对。');
-      return {row,rule,publishAt,reuse:Boolean(video)};
+      const recovery=generationRecovery(row,rule,video,dependencies.publication(row.publication_id,mode));
+      if(rule.content?.campaignId!==campaignId||!recovery)fail(409,'所选排期已变化，或当前无法重新制作。');
+      requireConnection(row);
+      const publishAt=recoveryTime(planned,rule.zone,row.publish_at);
+      const regenerate=recovery==='regenerate'||Boolean(video?.expiresAt&&video.expiresAt<=publishAt);
+      return {row,rule,publishAt,recovery,regenerate,reuse:Boolean(video)&&!regenerate};
     });
+    const remadeGroups=new Set(targets.filter(item=>item.regenerate).map(item=>item.row.generation_id));
+    return targets.map(item=>remadeGroups.has(item.row.generation_id)?{...item,regenerate:true,reuse:false}:item);
   }
   async function previewBudgetRetries(mode,campaignId,runIds,planned) {
     const targets=budgetTargets(mode,campaignId,runIds,planned);
@@ -606,17 +633,18 @@ export function createAutomation(db, dependencies) {
       }));
     }
     return {reserved:reservedBudget(mode,campaignId),credits:[...quotes.values()].reduce((sum,value)=>sum+value,0),
-      items:targets.map(({row,rule,publishAt,reuse})=>({
+      items:targets.map(({row,rule,publishAt,reuse,recovery,regenerate})=>({
         id:row.id,accountId:rule.accountId,day:rule.content.day,theme:rule.content.theme,
         policy:rule.policy,zone:rule.zone,publishAt,updated:row.updated,groupId:row.generation_id,reuse,
-        reason:budgetFailure(row),error:row.error,credits:quotes.get(row.generation_id)
+        reason:budgetFailure(row)||recovery,recovery,regenerate,error:row.error,credits:quotes.get(row.generation_id)
       }))};
   }
   function applyCampaignBudget(mode,campaignId,limits,preview) {
     const targets=budgetTargets(mode,campaignId,preview.items.map(item=>item.id),preview.planned);
-    if(targets.some(({row,publishAt,reuse},index)=>{
+    if(targets.some(({row,publishAt,reuse,recovery,regenerate},index)=>{
       const item=preview.items[index];
-      return row.updated!==item.updated||row.error!==item.error||row.generation_id!==item.groupId||publishAt!==item.publishAt||reuse!==item.reuse;
+      return row.updated!==item.updated||row.error!==item.error||row.generation_id!==item.groupId||publishAt!==item.publishAt||
+        reuse!==item.reuse||regenerate!==item.regenerate||recovery!==item.recovery||(budgetFailure(row)||recovery)!==item.reason;
     }))fail(409,'排期或成片状态已变化，请重新预览。');
     if(reservedBudget(mode,campaignId)+preview.credits>limits.totalCredits)fail(409,'当前已预留积分加上重试报价会超过计划总上限，请重新预览。');
     const timestamp=now();
@@ -626,12 +654,19 @@ export function createAutomation(db, dependencies) {
       const next={...rule,maxCredits:limits.maxCredits,content:{...rule.content,totalCredits:limits.totalCredits}};
       db.prepare('UPDATE automation_rule SET spec=?,revision=revision+1,updated=? WHERE id=?').run(JSON.stringify(next),timestamp,row.id);
     }
-    for(const [index,{row,rule,publishAt}] of targets.entries()){
-      const retries=[...(rule.budgetRetries||[]),{at:timestamp,error:row.error,scheduledAt:row.scheduled_at,publishAt:row.publish_at,lastQuote:row.credits}];
+    const newGenerations=new Map();
+    for(const [index,{row,rule,publishAt,regenerate}] of targets.entries()){
+      const retries=[...(rule.budgetRetries||[]),{at:timestamp,error:row.error,scheduledAt:row.scheduled_at,publishAt:row.publish_at,lastQuote:row.credits,
+        ...(regenerate?{generationId:row.generation_id}:{})}];
       const next={...rule,maxCredits:limits.maxCredits,content:{...rule.content,totalCredits:limits.totalCredits},
         budgetRetries:retries,retryQuoteLimit:preview.items[index].credits};
-      db.prepare(`UPDATE automation_run SET spec=?,scheduled_at=?,publish_at=?,status='pending',error=NULL,
-        failure_code=NULL,credits=NULL,updated=? WHERE id=?`).run(JSON.stringify(next),timestamp,publishAt,timestamp,row.id);
+      if(regenerate){
+        if(!newGenerations.has(row.generation_id))newGenerations.set(row.generation_id,randomUUID());
+        delete next.media;
+      }
+      db.prepare(`UPDATE automation_run SET spec=?,scheduled_at=?,publish_at=?,generation_id=?,status='pending',error=NULL,
+        failure_code=NULL,credits=NULL,updated=? WHERE id=?`).run(JSON.stringify(next),timestamp,publishAt,
+          newGenerations.get(row.generation_id)??row.generation_id,timestamp,row.id);
     }
   }
   function replaceFutureBatch(mode,campaignId,batch){

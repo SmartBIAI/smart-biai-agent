@@ -102,6 +102,67 @@ export function planPatch(input) {
   return result;
 }
 
+function mergeCampaignDraft(previous, changes, periods) {
+  if (!obj(changes)) fail(400,'请提供有效参数。');
+  const mergeAccounts = (before, after, fields = false) => {
+    if (!obj(after)) fail(400,'请提供有效的账号设置。');
+    const merged = { ...before };
+    for (const [id, value] of Object.entries(after)) {
+      if (!/^[1-9]\d{0,18}$/.test(id)) fail(400,'请选择有效的目标账号。');
+      if (value === null) delete merged[id];
+      else merged[id] = fields && obj(value) ? { ...merged[id], ...value } : value;
+    }
+    return merged;
+  };
+  const mergeProduction = (before, after) => {
+    if (!obj(after)) fail(400,'请选择视频制作方式。');
+    const inherited = { ...before };
+    if (after.kind && after.kind !== inherited.kind) {
+      delete inherited.assets;
+      delete inherited.fileId;
+    }
+    return { ...inherited, ...after,
+      ...(Object.hasOwn(after,'formats') ? { formats:mergeAccounts(inherited.formats,after.formats) } : {}) };
+  };
+  const patch = { ...changes };
+  for (const key of ['publishTimes','accountGuidance','accountDistribution']) {
+    if (Object.hasOwn(patch,key)) patch[key] = mergeAccounts(previous[key],patch[key],key==='accountDistribution');
+  }
+  if (obj(patch.topicSettings)) patch.topicSettings = { ...previous.topicSettings, ...patch.topicSettings };
+  if (Object.hasOwn(patch,'production')) patch.production = mergeProduction(previous.production,patch.production);
+  if (periods !== undefined) {
+    if (!Array.isArray(periods) || !periods.length || periods.length>30 ||
+        periods.some(item=>!obj(item)||!Number.isInteger(item.period)||item.period<1) ||
+        unique(periods.map(item=>item.period)).length!==periods.length) fail(400,'请选择要修改的期次。');
+    if (Object.hasOwn(patch,'entries')) fail(400,'请分别提交完整排期与指定期次修改。');
+    const entries = [...(previous.entries||[])];
+    for (const {period,...update} of periods) {
+      const before = entries[period-1];
+      if (!before) fail(400,`第 ${period} 期还没有主题，请先制定内容排期。`);
+      entries[period-1] = { ...before, ...update,
+        ...(Object.hasOwn(update,'copyByAccount') ? {copyByAccount:mergeAccounts(before.copyByAccount,update.copyByAccount,true)} : {}),
+        ...(Object.hasOwn(update,'production') ? {production:mergeProduction(before.production||patch.production||previous.production,update.production)} : {}) };
+    }
+    patch.entries = entries;
+  }
+  if (Array.isArray(patch.accountIds)) {
+    const retained = new Set(patch.accountIds);
+    const onlySelected = value => Object.fromEntries(Object.entries(value).filter(([id])=>retained.has(id)));
+    const trimProduction = value => ({...value,...(value.formats?{formats:onlySelected(value.formats)}:{})});
+    for (const key of ['publishTimes','accountGuidance','accountDistribution']) {
+      const value = patch[key]??previous[key];
+      if (obj(value)) patch[key] = onlySelected(value);
+    }
+    const production = patch.production??previous.production;
+    if (obj(production)) patch.production = trimProduction(production);
+    const entries = patch.entries??previous.entries;
+    if (Array.isArray(entries)) patch.entries = entries.map(entry=>({...entry,
+      ...(obj(entry?.copyByAccount)?{copyByAccount:onlySelected(entry.copyByAccount)}:{}),
+      ...(obj(entry?.production)?{production:trimProduction(entry.production)}:{})}));
+  }
+  return patch;
+}
+
 export function createContentOperations(db,deps) {
   const now=deps.now||Date.now;
   const budgetPreviews=new Map();
@@ -145,7 +206,7 @@ export function createContentOperations(db,deps) {
     const files=[]; const issues=[];
     for(const id of proposal.fileIds||[]) {try{files.push(await deps.file(id));}catch(error){issues.push(error.message||'参考素材不存在。');}}
     const recordings=[];
-    for(const id of proposal.recordingFileIds||[]){try{const file=await deps.file(id);if(file.type!=='video'||!/\.(mp4|mov)$/iu.test(file.name))fail(422,'源录屏须为 MP4 或 MOV。');recordings.push(file);}catch(error){issues.push(error.message);}}
+    for(const id of proposal.recordingFileIds||[]){try{const file=await deps.file(id);if(file.type!=='video'||!/\.(mp4|mov)$/iu.test(file.name))fail(422,'源视频须为 MP4 或 MOV。');recordings.push(file);}catch(error){issues.push(error.message);}}
     return {proposal:{...proposal,fileIds:proposal.fileIds||[]},missing,issues,files,recordings,ready:!missing.length&&!issues.length};
   }
   async function saveProject(mode,body,confirmation) {
@@ -182,10 +243,10 @@ export function createContentOperations(db,deps) {
     return entriesValue(entries,count);
   }
   async function planDraft(mode,changes,previous={},options={}) {
-    const patch=planPatch(changes);
+    const patch=planPatch(options.partial ? mergeCampaignDraft(previous,changes,options.periods) : changes);
     const invalidate=Object.keys(patch).some(key=>['projectId','goal','direction','count','language','accountIds'].includes(key)&&JSON.stringify(patch[key])!==JSON.stringify(previous[key]));
     const proposal={...previous,...patch,video:{audio:false,...previous.video,...patch.video},zone:patch.zone||previous.zone||options.zone||'Asia/Shanghai',language:patch.language||previous.language||'auto'};
-    if(invalidate&&!Object.hasOwn(patch,'entries'))delete proposal.entries;
+    if(!options.partial&&invalidate&&!Object.hasOwn(patch,'entries'))delete proposal.entries;
     if(!proposal.production&&proposal.entries?.some(entry=>entry.production))proposal.production=productionSpec({kind:'ai',
       format:proposal.video.ratio==='16:9'?'16:9':'9:16'});
     const missing=[]; const issues=[];
@@ -225,7 +286,10 @@ export function createContentOperations(db,deps) {
     }
     const {schedule,issues:scheduleIssues}=campaignSchedule(proposal,accountNames,wallTime);
     issues.push(...scheduleIssues);
-    if(options.generate&&source&&proposal.count&&proposal.goal&&proposal.direction){try{proposal.entries=await suggest(mode,proposal);}catch(error){issues.push(error.message||'AI 排期制定失败，请重试。');}}
+    if(options.generate&&source&&proposal.count&&proposal.goal&&proposal.direction){try{
+      const suggested=await suggest(mode,proposal);
+      proposal.entries=options.partial?suggested.map((item,index)=>({...proposal.entries?.[index],...item})):suggested;
+    }catch(error){issues.push(error.message||'AI 排期制定失败，请重试。');}}
     if(!proposal.entries?.length)missing.push('内容排期（可由 AI 制定）');
     else if(proposal.count){try{proposal.entries=entriesValue(proposal.entries,proposal.count);}catch(error){issues.push(error.message);}}
     const topicPreviews=[];
@@ -263,8 +327,8 @@ export function createContentOperations(db,deps) {
   async function checkProductions(mode,source,groups,video,assets=new Map()){
       const seen=new Map(),warnings=[];
       for(const group of groups){
-        if(group.kind==='recording'&&!source.recordingFileIds?.includes(group.fileId))fail(422,'请选择项目内的源录屏。');
-        if(group.kind==='recording'&&!/^(?:auto|zh(?:-[a-z\d]+)*|en(?:-[a-z\d]+)*)$/iu.test(group.language))fail(422,'录屏自动制作支持中文或英文旁白，其他语言请选择已有成片。');
+        if(group.kind==='recording'&&!source.recordingFileIds?.includes(group.fileId))fail(422,'请选择项目内的源视频。');
+        if(group.kind==='recording'&&!/^(?:auto|zh(?:-[a-z\d]+)*|en(?:-[a-z\d]+)*)$/iu.test(group.language))fail(422,'从源视频自动制作支持中文或英文旁白，其他语言请选择已有成片。');
         let duration=group.kind==='ai'?video?.duration:null;
         if(group.kind==='existing'){
           if(!group.asset)fail(422,'请给每条制作安排选择成片版本。');
@@ -374,7 +438,7 @@ export function createContentOperations(db,deps) {
     }
     return {...preview,issues,token};
   }
-  async function confirmCampaignBudget(mode,body) {
+  async function confirmCampaignBudget(mode,body,confirmation) {
     const entry=budgetPreviews.get(body.token);
     if(!entry||entry.expires<=now()||entry.mode!==mode||entry.preview.id!==body.id)fail(409,'预算预览已过期，请重新预览。');
     const {preview}=entry;
@@ -383,6 +447,7 @@ export function createContentOperations(db,deps) {
       await Promise.all(accounts.slice(index,index+6).map(id=>deps.account(mode,id)));
     }
     const saved=transaction(()=>{
+      confirmation?.check();
       const row=get('content_campaign',mode,body.id);
       revision(row,preview.revision);
       if(entry.expires<=now())fail(409,'预算预览已过期，请重新预览。');
@@ -393,14 +458,16 @@ export function createContentOperations(db,deps) {
       const scope={campaignId:row.id,projectId:updated.projectId};
       if(preview.before.maxCredits!==preview.limits.maxCredits||preview.before.totalCredits!==preview.limits.totalCredits)
         deps.usage?.record(mode,'budgetAdjusted',scope,{actor:body.actor,before:preview.before,limits:preview.limits});
-      for(const item of preview.items)deps.usage?.record(mode,'budgetRetry',{...scope,day:item.day,runId:item.id,productionId:item.groupId},
+      for(const item of preview.items)deps.usage?.record(mode,item.recovery==='budget'?'budgetRetry':'generationRetry',{...scope,day:item.day,runId:item.id,productionId:item.groupId},
         {actor:body.actor,estimatedCredits:item.credits,previousFailure:item.reason,planned:item.publishAt});
-      return campaign(mode,row.id);
+      const result=campaign(mode,row.id);
+      confirmation?.record(result);
+      return result;
     });
     budgetPreviews.delete(body.token);
     return saved;
   }
-  async function refreshCampaign(mode,body,confirm=false){
+  async function refreshCampaign(mode,body,confirm=false,confirmation){
     const row=get('content_campaign',mode,body.id);
     revision(row,body.revision);
     const plan=view(row),state=deps.automation.campaignState(mode,row.id);
@@ -428,7 +495,7 @@ export function createContentOperations(db,deps) {
       const index=day-1,entry=entries[index];
       if(body.files?.[day]&&plan.production){
         const config={...plan.production,...entry.production};
-        if(config.kind!=='recording')fail(422,'只有从录屏制作的期次可以更换源录屏。');
+        if(config.kind!=='recording')fail(422,'只有从源视频制作的期次可以更换源视频。');
         entry.production=productionSpec({...config,fileId:body.files[day]});
       }
       let groups=productions[index]||[];
@@ -455,7 +522,7 @@ export function createContentOperations(db,deps) {
       try{warnings=await checkProductions(mode,source,groups,plan.video);}
       catch(error){if(confirm)throw error;issue=error.message;}
       const fields=Object.keys(projectFields).filter(key=>source[key]!==first.project[key]).map(key=>projectLabels[key]);
-      if(JSON.stringify(source.recordingFileIds||[])!==JSON.stringify(first.project.recordingFileIds||[]))fields.push('源录屏');
+      if(JSON.stringify(source.recordingFileIds||[])!==JSON.stringify(first.project.recordingFileIds||[]))fields.push('源视频');
       if(JSON.stringify(source.fileIds||[])!==JSON.stringify(first.project.fileIds||[]))fields.push('参考素材');
       if(source.industryDetails!==first.project.industryDetails)fields.push('行业资料');
       const accounts=rules.filter(rule=>refreshedAccounts.has(rule.accountId)&&
@@ -480,6 +547,7 @@ export function createContentOperations(db,deps) {
     if(body.token!==token)fail(409,'资料或排期已有变化，请重新预览更新范围。');
     const prepared=await deps.automation.prepareBatch(mode,replacements);
     return transaction(()=>{
+      confirmation?.check();
       revision(get('content_campaign',mode,row.id),row.revision);
       if(body.project&&project(mode,plan.projectId).revision!==latest.revision)fail(409,'项目资料已有更新，请重新预览。');
       if([...refreshedAccounts.values()].some(account=>profiles.get(mode,account.id).revision!==account.positioning.revision))fail(409,'账号定位已有更新，请重新预览。');
@@ -488,7 +556,9 @@ export function createContentOperations(db,deps) {
       const next={...spec,entries,...(plan.productions?{productions}:{})};
       db.prepare('UPDATE content_campaign SET spec=?,revision=revision+1,updated=? WHERE id=?').run(JSON.stringify(next),now(),id);
       deps.usage?.record(mode,'sourcesUpdated',{campaignId:id,project:latest},{actor:body.actor,days:selected,projectRevision:latest.revision});
-      return campaign(mode,id);
+      const result=campaign(mode,id);
+      confirmation?.record(result);
+      return result;
     });
   }
   async function resolveContent(mode,body) {
