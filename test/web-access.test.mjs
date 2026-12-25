@@ -70,7 +70,8 @@ test('subpath login serves assets, authorizes cookies and logs out without a bro
   const directory = await mkdtemp(join(tmpdir(), 'biai-login-test-'));
   const child = spawn(process.execPath, ['server.mjs'], {
     cwd: new URL('..', import.meta.url), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, ...env, PORT: String(port), BIAI_HOST: '127.0.0.1', BIAI_BIND_PORT: '', BIAI_PUBLIC_ORIGIN: '', BIAI_DATA_DIR: directory }
+    env: { ...process.env, ...env, PORT: String(port), BIAI_HOST: '127.0.0.1', BIAI_BIND_PORT: '', BIAI_PUBLIC_ORIGIN: '', BIAI_DATA_DIR: directory,
+      BIAI_MEDIA_DIRECTORY: join(directory, 'uploads') }
   });
   let logs = '';
   child.stdout.on('data', data => { logs += data; });
@@ -124,6 +125,22 @@ test('subpath login serves assets, authorizes cookies and logs out without a bro
   assert.equal(workbench.status, 200);
   assert.match(await workbench.text(), /href="\.\/tutorial\.html"/);
   assert.equal((await fetch(`${url}/workbench.css`, { headers: auth })).status, 200);
+  const fixture = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+  const upload = await fetch(`${url}/api/files`, {
+    method: 'POST', headers: { ...auth, Origin: origin, 'X-File-Name': 'fixture.mp4', 'Content-Type': 'application/octet-stream' }, body: fixture
+  });
+  assert.equal(upload.status, 201);
+  const mediaUrl = `${url}/api/files/${(await upload.json()).id}`;
+  assert.equal((await fetch(mediaUrl + '/preview')).status, 401);
+  const videoHead = await fetch(mediaUrl + '/preview', { method: 'HEAD', headers: auth });
+  assert.equal(videoHead.status, 200);
+  assert.equal(videoHead.headers.get('content-type'), 'video/mp4');
+  assert.equal(videoHead.headers.get('content-disposition'), 'inline');
+  const videoRange = await fetch(mediaUrl + '/preview', { headers: { ...auth, Range: 'bytes=4-7' } });
+  assert.equal(videoRange.status, 206);
+  assert.equal(videoRange.headers.get('content-range'), 'bytes 4-7/' + fixture.length);
+  assert.equal(await videoRange.text(), 'ftyp');
+  assert.match((await fetch(mediaUrl, { method: 'HEAD', headers: auth })).headers.get('content-disposition'), /^attachment/);
   const bootstrap = await fetch(`${url}/api/bootstrap`, { headers: auth });
   assert.equal(bootstrap.status, 200);
   const boot = await bootstrap.json();

@@ -1,3 +1,5 @@
+import { platformCopy, publicationTopics, splitTopics, topicText } from './publication-copy.js';
+
 const frequencyLabels = { once: '单次', daily: '每天', weekly: '每周' };
 const statusLabels = {
   pending: '等待生成', generating: '生成中', review: '准备待审排期', release: '准备排期', awaiting_review: '已排期 · 待审核', scheduled: '已排期',
@@ -62,6 +64,7 @@ export function createAutomationControls({ document, main, context, request, not
       ${run.resubmittable ? button('resubmit','编辑并重新送审',run.id) : ''}
       ${run.reopenable ? button('reopen','修改并重新审核',run.id) : ''}
       ${run.retryable ? button('retryDistribution','重试此账号分发',run.id) : ''}
+      ${run.budgetFailure&&run.campaignId?`<a class="button" href="#campaigns/${esc(run.campaignId)}">到推广计划调整并重试</a>`:''}
       ${run.reviewable ? button('review', '审核排期', run.id, 'primary') : ''}
       ${run.cancelable && !run.reviewable ? button('cancel', '取消本次任务', run.id) : ''}
       ${run.publicationId ? `<a class="text-button" href="#tasks/${encodeURIComponent(run.publicationId)}">查看发布任务</a>` : ''}
@@ -189,14 +192,16 @@ export function createAutomationControls({ document, main, context, request, not
     if (!run.reviewable && !run.resubmittable&&!run.reopenable&&!run.retryable) { notify('此执行记录当前无需审核。'); return; }
     const action=run.resubmittable?'resubmit':run.reopenable?'reopen':run.retryable?'retryDistribution':'approve';
     const labels={resubmit:'重新送审',reopen:'修改并重新审核',retryDistribution:'重试此账号分发',approve:'审核视频与发布排期'};
-    dialogData = { type: 'review', id: run.id, mode: context().mode,publicationId:run.publicationId,coverFileId:run.coverFileId };
+    dialogData = { type: 'review', id: run.id, mode: context().mode,publicationId:run.publicationId,coverFileId:run.coverFileId,platform:run.platform };
     show(labels[action], `<form data-automation-form="review" class="automation-form">
       <h3>${esc(run.name)}</h3><p>${esc(accountName(run.accountId))} · 计划发布 ${esc(time(run.publishAt, run.zone))}（${esc(run.zone)}）</p>
       ${run.generationId && run.videoStatus === 'completed' ? `<div>${button('preview-review', '预览视频', run.generationId)}</div>` : ''}
       ${run.recording && recordingUrl ? `<video class="recording-preview" controls playsinline preload="metadata" src="${esc(recordingUrl(run.recording))}"></video>` : ''}
       ${fields('title',run.platform&&run.platform!=='YouTube'?'发布文案':'发布标题','text',run.title,'required maxlength="100"')}
       ${!run.platform||run.platform==='YouTube'?`<label>视频描述（可选）<textarea name="description" maxlength="1000" rows="2">${esc(run.description || '')}</textarea></label>`:''}
-      ${run.productionKind?`<label>话题（用空格分隔）<input name="topics" value="${esc((run.topics||[]).join(' '))}" maxlength="185"></label>
+      ${run.productionKind||run.distribution?`<label>作品话题标签（用空格分隔）<input name="topics" value="${esc(topicText(run.topics||[]))}" maxlength="185"></label>
+        <section class="campaign-review-copy" aria-labelledby="automation-copy-preview"><h4 id="automation-copy-preview">最终发布文案预览</h4>
+          <div data-publication-copy-preview aria-live="polite"></div>${run.topicNote?`<p class="field-note">${esc(run.topicNote)}</p>`:''}</section>
         <label>封面<select name="coverMode">${option('inherit','沿用成片封面',run.coverMode)}${option('none','留空',run.coverMode)}${option('custom','自定义封面',run.coverMode)}</select></label>
         ${run.coverUrl?`<img src="${esc(run.coverUrl)}" alt="当前封面" width="100">`:''}
         ${upload?'<label>更换封面（JPG 或 PNG）<input name="coverUpload" type="file" accept="image/jpeg,image/png"></label><p class="field-note" data-cover-name></p>':''}
@@ -207,6 +212,22 @@ export function createAutomationControls({ document, main, context, request, not
       <p class="field-note">通过审核后按排期发布。改期留空则沿用原时间，原时间已过时请选择新的未来时间。</p>
       <div class="dialog-actions">${run.reviewable?'<button class="button" type="submit" name="action" value="reject" formnovalidate>退回</button>':''}
         <button class="button primary" type="submit" name="action" value="${action}">${action==='approve'?'通过并确认发布':'确认'+labels[action]}</button></div></form>`);
+    updateCopyPreview(dialog.querySelector('form'));
+  }
+
+  function updateCopyPreview(form) {
+    const preview=form.querySelector('[data-publication-copy-preview]');
+    if(!preview)return true;
+    try {
+      const topics=publicationTopics(splitTopics(form.elements.topics.value));
+      const copy=platformCopy(dialogData.platform,{title:form.elements.title.value.trim(),
+        description:form.elements.description?.value.trim()??'',topics});
+      preview.innerHTML=`<strong>${esc(copy.title)}</strong>${copy.description?`<p>${esc(copy.description)}</p>`:''}`;
+      return true;
+    } catch(error) {
+      preview.innerHTML=`<p class="form-error">${esc(error.message)}</p>`;
+      return false;
+    }
   }
 
   function renderAgentCard(card, index, activeDraft) {
@@ -325,6 +346,9 @@ export function createAutomationControls({ document, main, context, request, not
     } catch (error) { notify(error.message); }
     finally { control.disabled = false; }
   });
+  dialog.addEventListener('input',event=>{
+    if(event.target.form?.dataset.automationForm==='review'&&['title','description','topics'].includes(event.target.name))updateCopyPreview(event.target.form);
+  });
   dialog.addEventListener('change',async event=>{
     const field=event.target;
     if(field.name==='model')modelsHTML(field.form);
@@ -358,9 +382,10 @@ export function createAutomationControls({ document, main, context, request, not
     else if (type === 'change-destination') body={id,accountId:values.accountId,planned:values.planned||null};
     else {
       if (!['approve','reject','cancel','resubmit','reopen','retryDistribution'].includes(values.action)) return;
+      if(!['reject','cancel'].includes(values.action)&&!updateCopyPreview(form))return;
       body = { id,publicationId:dialogData.publicationId,action: values.action, title: values.title, description: values.description, planned: values.planned || null,
         note:values.note,editingMinutes:values.editingMinutes?Number(values.editingMinutes):undefined,
-        ...(values.coverMode?{coverMode:values.coverMode,coverFileId:dialogData.coverFileId,topics:(values.topics||'').split(/[、,，\s]+/u).filter(Boolean)}:{}),
+        ...(values.coverMode?{coverMode:values.coverMode,coverFileId:dialogData.coverFileId,topics:splitTopics(values.topics)}:{}),
         ...(values.refreshMedia==='on'?{refreshMedia:true}:{}) };
     }
     busy = true;

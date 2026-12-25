@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { wallTime } from './automation.mjs';
 import { videoParameters, validateVideoReferences } from './generation-models.js';
-import { accountPositioning, defaultWorkspace, distributionFields, duplicateMedia, plannedProductions, platformFit, productionIds, productionSpec } from './campaign-production.mjs';
+import { accountPositioning, campaignSchedule, campaignTopics, defaultWorkspace, distributionFields, duplicateMedia, plannedProductions, platformCopy, platformFit, productionIds, productionSpec } from './campaign-production.mjs';
+import { publicationTopics } from './web/publication-copy.js';
 
 const fail = (status,message) => { throw Object.assign(new Error(message),{status}); };
 const uuid = value => typeof value === 'string' && /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i.test(value);
@@ -12,7 +13,6 @@ const str = (value,max,label,required=true) => {
 };
 const int = (value,min,max,label) => { if(!Number.isSafeInteger(value)||value<min||value>max) fail(400,`请检查${label}（${min}～${max}）。`); return value; };
 const unique = value => [...new Set(value)];
-const dateOffset = (date,offset) => new Date(Date.parse(date+'T00:00Z')+offset*86400000).toISOString().slice(0,10);
 const same = value => String(value||'').normalize('NFKC').replace(/\s+/g,'').toLowerCase();
 const projectFields = {name:[80,'项目名称'],facts:[8000,'产品/服务资料'],sellingPoints:[4000,'产品卖点'],audience:[1200,'目标受众'],brand:[1200,'品牌与风格'],constraints:[2000,'内容限制']};
 Object.assign(projectFields, { productVersion: [80,'产品版本'], featureStatus: [1000,'功能状态与对外表述'], cta: [500,'默认行动引导'] });
@@ -32,9 +32,23 @@ function targetIds(value) {
   if(!Array.isArray(value)||!value.length||value.length>20||value.some(id=>typeof id!=='string'||!/^[1-9]\d{0,18}$/.test(id))) fail(400,'请选择 1～20 个已授权的账号。');
   return unique(value);
 }
+function entryValue(item) {
+  const result={theme:str(item?.theme,100,'内容主题'),idea:str(item?.idea,500,'创意方向'),
+    ...(item?.production?{production:productionSpec(item.production)}:{})};
+  if(Object.hasOwn(item,'topics'))result.topics=publicationTopics(item.topics);
+  if(item?.copyByAccount!==undefined){
+    if(!obj(item.copyByAccount))fail(400,'请检查本期发布文案。');
+    const ids=Object.keys(item.copyByAccount);
+    if(ids.length)targetIds(ids);
+    result.copyByAccount=Object.fromEntries(ids.map(id=>[id,fieldsPatch(item.copyByAccount[id],{
+      title:[100,'本期发布标题'],description:[1000,'本期发布正文']
+    })]));
+  }
+  return result;
+}
 function entriesValue(value,count) {
   if(!Array.isArray(value)||value.length!==count) fail(400,`内容排期需要 ${count} 个主题。`);
-  const entries=value.map(item=>({theme:str(item?.theme,100,'内容主题'),idea:str(item?.idea,500,'创意方向'),...(item?.production ? {production:productionSpec(item.production)} : {})}));
+  const entries=value.map(entryValue);
   if(unique(entries.map(item=>same(item.theme))).length!==count) fail(400,'各次排期的内容主题不能完全重复。');
   return entries;
 }
@@ -49,6 +63,11 @@ export function planPatch(input) {
   for(const [key,max] of [['count',30],['maxCredits',2000000000],['totalCredits',2000000000]]) if(Object.hasOwn(input,key)) result[key]=int(input[key],1,max,key==='count'?'内容期数':key==='maxCredits'?'单条积分上限':'总积分上限');
   if(Object.hasOwn(input,'accountIds')) result.accountIds=targetIds(input.accountIds);
   if(Object.hasOwn(input,'production')) result.production=productionSpec(input.production);
+  if(Object.hasOwn(input,'topicSettings')){
+    const settings=input.topicSettings;
+    if(!obj(settings)||!['auto','fixed','off'].includes(settings.mode))fail(400,'请选择作品话题标签的补齐方式。');
+    result.topicSettings={mode:settings.mode,fixed:publicationTopics(settings.fixed??[])};
+  }
   if(Object.hasOwn(input,'publishTimes')) {
     if(!obj(input.publishTimes)||Object.keys(input.publishTimes).length>20)fail(400,'请检查账号发布时间。');
     const ids=Object.keys(input.publishTimes);if(ids.length)targetIds(ids);
@@ -72,7 +91,7 @@ export function planPatch(input) {
   }
   if(Object.hasOwn(input,'entries')) {
     if(!Array.isArray(input.entries)||input.entries.length>30) fail(400,'请提供有效内容排期。');
-    result.entries=input.entries.map(item=>({theme:str(item?.theme,100,'内容主题'),idea:str(item?.idea,500,'创意方向'),...(item?.production ? {production:productionSpec(item.production)} : {})}));
+    result.entries=input.entries.map(entryValue);
   }
   if(Object.hasOwn(input,'video')) {
     if(!obj(input.video)) fail(400,'请提供视频参数。');
@@ -85,6 +104,8 @@ export function planPatch(input) {
 
 export function createContentOperations(db,deps) {
   const now=deps.now||Date.now;
+  const budgetPreviews=new Map();
+  const budgetPreviewMs=5*60_000;
   db.exec(`CREATE TABLE IF NOT EXISTS content_project (id TEXT PRIMARY KEY,mode TEXT NOT NULL,revision INTEGER NOT NULL,spec TEXT NOT NULL,updated INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS content_campaign (id TEXT PRIMARY KEY,mode TEXT NOT NULL,revision INTEGER NOT NULL,spec TEXT NOT NULL,enabled INTEGER NOT NULL,updated INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS content_project_mode ON content_project(mode,updated DESC);
@@ -202,10 +223,33 @@ export function createContentOperations(db,deps) {
       if(!proposal.accountIds?.includes(id)){issues.push('分发设置只能用于本计划的目标账号。');continue;}
       try{deps.cover?.(distribution,mode);}catch(error){issues.push('账号 '+id+'：'+error.message);}
     }
-    if(Object.values(proposal.publishTimes||{}).includes(proposal.startsAt?.slice(11)))issues.push('账号发布时间须与生成时间不同。');
+    const {schedule,issues:scheduleIssues}=campaignSchedule(proposal,accountNames,wallTime);
+    issues.push(...scheduleIssues);
     if(options.generate&&source&&proposal.count&&proposal.goal&&proposal.direction){try{proposal.entries=await suggest(mode,proposal);}catch(error){issues.push(error.message||'AI 排期制定失败，请重试。');}}
     if(!proposal.entries?.length)missing.push('内容排期（可由 AI 制定）');
     else if(proposal.count){try{proposal.entries=entriesValue(proposal.entries,proposal.count);}catch(error){issues.push(error.message);}}
+    const topicPreviews=[];
+    for(const [index,entry] of (proposal.entries||[]).entries()){
+      const byAccount={};
+      if(Object.keys(entry.copyByAccount||{}).some(id=>!proposal.accountIds?.includes(id)))issues.push(`第 ${index+1} 期的文案只能设置给本计划的目标账号。`);
+      for(const account of accountNames){
+        const id=account.id,copy=entry.copyByAccount?.[id];
+        const accountTopics=proposal.accountDistribution?.[id]?.topics;
+        if(!copy&&!proposal.topicSettings&&!entry.topics?.length&&!accountTopics?.length)continue;
+        if(copy?.description&&account.platform!=='YouTube'){
+          issues.push(`第 ${index+1} 期「${account.name}」请在发布标题中填写文案，该账号无需单独填写正文。`);continue;
+        }
+        try{
+          const settings=campaignTopics(proposal.topicSettings,accountTopics,entry.topics);
+          const fixed=settings?.fixed??accountTopics??[];
+          const example={title:copy?.title||'…',description:copy?.description||''};
+          const combined=platformCopy(account.platform,{...example,topics:fixed});
+          byAccount[id]={fixed,mode:settings?.mode||(fixed.length?'fixed':undefined),
+            ...(copy?.title?{title:combined.title}:{}),...(copy?.description?{description:combined.description}:{})};
+        }catch(error){issues.push(`第 ${index+1} 期「${account.name}」：${error.message}`);}
+      }
+      topicPreviews.push(byAccount);
+    }
     const productions=proposal.entries?.length&&source ? plannedProductions(proposal,accountNames) : [];
     const warnings=[];
     const assets=new Map();
@@ -214,7 +258,7 @@ export function createContentOperations(db,deps) {
       catch(error){issues.push('第 '+(index+1)+' 期：'+error.message);}
     }
     try{if(mode==='live')deps.aiScope(mode);}catch(error){issues.push(error.message);}
-    return {proposal,missing,issues,warnings:unique(warnings),ready:!missing.length&&!issues.length,projectName:source?.name,projectRevision:source?.revision,modelName,accounts:accountNames,productions,slots:proposal.count&&proposal.accountIds?.length?proposal.count*proposal.accountIds.length:0};
+    return {proposal,missing,issues,warnings:unique(warnings),ready:!missing.length&&!issues.length,projectName:source?.name,projectRevision:source?.revision,modelName,accounts:accountNames,productions,schedule,topicPreviews,slots:proposal.count&&proposal.accountIds?.length?proposal.count*proposal.accountIds.length:0};
   }
   async function checkProductions(mode,source,groups,video,assets=new Map()){
       const seen=new Map(),warnings=[];
@@ -257,23 +301,21 @@ export function createContentOperations(db,deps) {
     for(const fileId of source.fileIds||[])await deps.file(fileId);
     const productions=productionIds(draft.productions);
     const batch=[];
-    for(let index=0;index<spec.count;index++){
-      const day=dateOffset(spec.startsAt.slice(0,10),index*(spec.frequency==='weekly'?7:1));
-      const entry=spec.entries[index];const startsAt=day+spec.startsAt.slice(10);
-      if(wallTime(startsAt,spec.zone)===null)fail(400,`第 ${index+1} 次生成时间处于时区切换，请调整。`);
-      const publishDay=dateOffset(day,Number(spec.publishAt<=spec.startsAt.slice(11)));
-      if(wallTime(`${publishDay}T${spec.publishAt}`,spec.zone)===null)fail(400,`第 ${index+1} 次发布时间处于时区切换，请调整。`);
-      for(const accountId of spec.accountIds){
+    for(const [index,{startsAt,releases}] of draft.schedule.entries()){
+      const entry=spec.entries[index];
+      for(const {accountId,publishAt} of releases){
         const period=productions[index];
         const group=period?.find(item=>item.accounts.some(account=>account.id===accountId));
-        const target=group?.accounts.find(account=>account.id===accountId);
+        const target=group?.accounts.find(account=>account.id===accountId)||draft.accounts.find(account=>account.id===accountId);
         const peers=group?period.filter(other=>other.id!==group.id&&other.accounts.some(account=>account.platform===target.platform)):[];
-        const publishAt=spec.publishTimes?.[accountId] || spec.publishAt;
-        if(wallTime(`${dateOffset(day,Number(publishAt<=spec.startsAt.slice(11)))}T${publishAt}`,spec.zone)===null)fail(400,`第 ${index+1} 期账号发布时间处于时区切换，请调整。`);
+        const brief=[spec.direction,spec.accountGuidance?.[accountId]].filter(Boolean).join('\n');
         batch.push({name:`${spec.name.slice(0,50)} · ${index+1} · ${entry.theme.slice(0,18)}`,zone:spec.zone,startsAt,frequency:'once',publishAt,policy:spec.policy,accountId,maxCredits:spec.maxCredits??1,title:entry.theme.slice(0,100),description:'',video:group?.kind==='ai'?{...spec.video,ratio:group.format}:spec.video,
-          content:{kind:'campaign',campaignId:id,totalCredits:spec.totalCredits,project:source,goal:spec.goal,brief:spec.direction,language:group?.language||spec.language,theme:entry.theme,idea:entry.idea,day:index+1,aiScope,
+          content:{kind:'campaign',campaignId:id,totalCredits:spec.totalCredits,project:source,goal:spec.goal,brief,baseBrief:spec.direction,language:group?.language||spec.language,theme:entry.theme,idea:entry.idea,day:index+1,aiScope,
             distribution:spec.accountDistribution?.[accountId],
-            ...(group ? {production:group,target,brief:[spec.direction,target.campaignGuidance].filter(Boolean).join('\n'),peers:peers.map(other=>other.id),
+            copy:entry.copyByAccount?.[accountId],target,
+            topicSettings:campaignTopics(spec.topicSettings,spec.accountDistribution?.[accountId]?.topics,entry.topics)??undefined,
+            topicDefaults:campaignTopics(spec.topicSettings,[],entry.topics)??undefined,
+            ...(group ? {production:group,peers:peers.map(other=>other.id),
               earlierPeers:peers.filter(other=>period.indexOf(other)<period.indexOf(group)).map(other=>other.id)} : {})}});
       }
     }
@@ -302,6 +344,61 @@ export function createContentOperations(db,deps) {
       db.prepare('UPDATE content_campaign SET enabled=?,revision=revision+1,updated=? WHERE id=?').run(Number(body.action==='enable'),now(),row.id);
       const result=campaign(mode,row.id);confirmation?.record(result);return result;
     });
+  }
+  function campaignBudget(mode,id) {
+    const {maxCredits,totalCredits}=JSON.parse(get('content_campaign',mode,id).spec);
+    return maxCredits!=null&&totalCredits!=null?{maxCredits,totalCredits}:null;
+  }
+  async function previewCampaignBudget(mode,body) {
+    const row=get('content_campaign',mode,body.id);
+    revision(row,body.revision);
+    const before=campaignBudget(mode,row.id);
+    if(!before)fail(422,'该计划没有 AI 生视频积分预算。');
+    const maxCredits=int(body.maxCredits,1,2_000_000_000,'单条生成积分上限');
+    const totalCredits=int(body.totalCredits,maxCredits,2_000_000_000,'计划总积分上限');
+    const runIds=body.runIds??[],planned=body.planned||null;
+    if(!Array.isArray(runIds)||runIds.length>300||runIds.some(id=>!uuid(id))||unique(runIds).length!==runIds.length)
+      fail(400,'请选择有效且互不重复的失败排期。');
+    const retries=await deps.automation.previewBudgetRetries(mode,row.id,runIds,planned);
+    revision(get('content_campaign',mode,row.id),row.revision);
+    const issues=[];
+    if(retries.items.some(item=>item.credits>maxCredits))issues.push('有制作分组的新报价超过单条上限。');
+    if(retries.reserved+retries.credits>totalCredits)issues.push('已预留积分加上本次报价会超过计划总上限。');
+    if(!runIds.length&&maxCredits===before.maxCredits&&totalCredits===before.totalCredits)issues.push('请调整预算或选择要重试的排期。');
+    const token=issues.length?null:randomUUID();
+    const preview={id:row.id,revision:row.revision,limits:{maxCredits,totalCredits},before,planned,...retries};
+    if(token){
+      for(const [key,value] of budgetPreviews)if(value.expires<=now())budgetPreviews.delete(key);
+      if(budgetPreviews.size>=100)budgetPreviews.delete(budgetPreviews.keys().next().value);
+      budgetPreviews.set(token,{mode,expires:now()+budgetPreviewMs,preview});
+    }
+    return {...preview,issues,token};
+  }
+  async function confirmCampaignBudget(mode,body) {
+    const entry=budgetPreviews.get(body.token);
+    if(!entry||entry.expires<=now()||entry.mode!==mode||entry.preview.id!==body.id)fail(409,'预算预览已过期，请重新预览。');
+    const {preview}=entry;
+    const accounts=unique(preview.items.map(item=>item.accountId));
+    for(let index=0;index<accounts.length;index+=6){
+      await Promise.all(accounts.slice(index,index+6).map(id=>deps.account(mode,id)));
+    }
+    const saved=transaction(()=>{
+      const row=get('content_campaign',mode,body.id);
+      revision(row,preview.revision);
+      if(entry.expires<=now())fail(409,'预算预览已过期，请重新预览。');
+      deps.automation.applyCampaignBudget(mode,row.id,preview.limits,preview);
+      const updated={...JSON.parse(row.spec),...preview.limits};
+      db.prepare('UPDATE content_campaign SET spec=?,revision=revision+1,updated=? WHERE id=?')
+        .run(JSON.stringify(updated),now(),row.id);
+      const scope={campaignId:row.id,projectId:updated.projectId};
+      if(preview.before.maxCredits!==preview.limits.maxCredits||preview.before.totalCredits!==preview.limits.totalCredits)
+        deps.usage?.record(mode,'budgetAdjusted',scope,{actor:body.actor,before:preview.before,limits:preview.limits});
+      for(const item of preview.items)deps.usage?.record(mode,'budgetRetry',{...scope,day:item.day,runId:item.id,productionId:item.groupId},
+        {actor:body.actor,estimatedCredits:item.credits,previousFailure:item.reason,planned:item.publishAt});
+      return campaign(mode,row.id);
+    });
+    budgetPreviews.delete(body.token);
+    return saved;
   }
   async function refreshCampaign(mode,body,confirm=false){
     const row=get('content_campaign',mode,body.id);
@@ -373,7 +470,8 @@ export function createContentOperations(db,deps) {
         const target=group?.accounts.find(account=>account.id===rule.accountId);
         const peers=group?identified.filter(other=>other.id!==group.id&&other.accounts.some(account=>account.platform===target.platform)):[];
         replacements.push({...rule,video:group?.kind==='ai'?{...plan.video,ratio:group.format}:rule.video,
-          content:{...rule.content,project:source,aiScope:deps.aiScope(mode),...(group?{production:group,target,language:group.language,
+          content:{...rule.content,project:source,aiScope:deps.aiScope(mode),baseBrief:plan.direction,
+            brief:[plan.direction,plan.accountGuidance?.[rule.accountId]].filter(Boolean).join('\n'),...(group?{production:group,target,language:group.language,
             peers:peers.map(peer=>peer.id),earlierPeers:peers.filter(peer=>identified.indexOf(peer)<identified.indexOf(group)).map(peer=>peer.id)}:{})}});
       }
     }
@@ -413,5 +511,6 @@ export function createContentOperations(db,deps) {
     if(history.some(item=>same(item.prompt)===same(creative.prompt)))fail(422,'AI 返回了重复的视频创意，请调整推广方向后再试。');
     return creative;
   }
-  return {projects,project,campaigns,campaign,projectDraft,planDraft,suggest,saveProject,saveCampaign,manageCampaign,refreshCampaign,resolveContent,compose,profiles};
+  return {projects,project,campaigns,campaign,projectDraft,planDraft,suggest,saveProject,saveCampaign,manageCampaign,refreshCampaign,
+    campaignBudget,previewCampaignBudget,confirmCampaignBudget,resolveContent,compose,profiles};
 }

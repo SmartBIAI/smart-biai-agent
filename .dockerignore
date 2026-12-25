@@ -10,6 +10,7 @@
 !web-access.mjs
 !web-sessions.mjs
 !account-tags.mjs
+!account-works.mjs
 !social-data.mjs
 !automation.mjs
 !automation-draft.mjs
@@ -37,6 +38,7 @@
 !web/account-properties.js
 !web/account-tag-controls.js
 !web/automation.js
+!web/publication-copy.js
 !web/content-operations.js
 !web/recording.js
 !web/styles.css

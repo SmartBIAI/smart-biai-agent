@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setImmediate as later } from 'node:timers/promises';
 import { socialClient } from '../integrations.mjs';
 import { createSocialData } from '../social-data.mjs';
+import { accountWorksPage } from '../account-works.mjs';
 
 test('social data adapter reads Facebook profiles and paginated published work metrics without rounding IDs', async t => {
   const queries = [];
@@ -18,7 +19,7 @@ test('social data adapter reads Facebook profiles and paginated published work m
       "followerDetail":{"audienceCountry":[{"country":"DE","percentage":"0.65"},{"country":"CA","percentage":""}],"audienceGender":[{"gender":"Female","percentage":"0.54"}]}
     }]}}`);
     return new Response(`{"code":0,"data":{"total":52,"list":[{
-      "id":"task-one","accountId":9223372036854775805,"videoId":9223372036854775806,"status":30,"title":"历史作品",
+      "id":"task-one","clientTaskId":"local-one","accountId":9223372036854775805,"videoId":9223372036854775806,"status":30,"title":"历史作品",
       "videoUrl":"javascript:alert(1)","thumbnailUrl":"https://media.example.com/cover.jpg","publishTime":1795046400000,
       "aigc":0,"views":9223372036854775806,"likes":0,"comments":null,"fullVideoWatchedRate":0.42,"totalTimeWatched":25100,"averageTimeWatched":12.55
     },{"id":"different","accountId":3,"status":30},{"id":"failed","accountId":9223372036854775805,"status":40}]}}`);
@@ -38,9 +39,67 @@ test('social data adapter reads Facebook profiles and paginated published work m
   assert.equal(works.total, 52);
   assert.equal(works.hasMore, true);
   assert.equal(works.list.length, 1);
+  assert.equal(works.list[0].clientTaskId, 'local-one');
   assert.equal(works.list[0].videoId, '9223372036854775806');
   assert.equal(works.list[0].videoUrl, null);
   assert.deepEqual(works.list[0].metrics, { likes: 0, views: '9223372036854775806', fullVideoWatchedRate: 0.42, totalTimeWatched: 25100, averageTimeWatched: 12.55 });
+});
+
+test('account works match publication IDs without merging separate posts of the same video', () => {
+  const publications = [
+    { id: 'local-1', sourceTaskId: 'remote-1', status: 'completed', updated: 400, title: '任务标题', videoUrl: 'https://media.example.com/local.mp4' },
+    { id: 'local-2', status: 'unknown', updated: 500 },
+    { id: 'local-3', status: 'completed', updated: 600 },
+    { id: 'draft', status: 'draft', updated: 700 }
+  ];
+  const synced = [
+    { id: 'remote-1', videoId: 'shared-material', publishTime: 100, title: '平台标题', metrics: { views: 0 } },
+    { id: 'remote-2', clientTaskId: 'local-2', videoId: 'shared-material', publishTime: 200 },
+    { id: 'other', clientTaskId: 'local-1', videoId: 'shared-material', publishTime: 300 }
+  ];
+  const read = source => accountWorksPage({ synced, publications, source, pageNo: 1 });
+  const all = read('all');
+  assert.equal(all.total, 4);
+  assert.deepEqual(all.list.map(item => item.key), ['publication:local-3','synced:other','publication:local-2','publication:local-1']);
+  assert.deepEqual(read('workspace').list.map(item => item.publicationId), ['local-3','local-2','local-1']);
+  assert.deepEqual(read('other').list.map(item => item.id), ['other']);
+  assert.equal(all.list[0].publishTime, null);
+  assert.equal(all.list[0].completedAt, 600);
+  assert.equal(all.list[3].title, '平台标题');
+  assert.equal(all.list[3].publishTime, 100);
+  assert.equal(all.list[3].videoUrl, publications[0].videoUrl);
+  assert.deepEqual(all.list[3].metrics, { views: 0 });
+  const repeatedClient = accountWorksPage({ synced: [...synced, { id: 'another', clientTaskId: 'local-2' }], publications, source: 'workspace', pageNo: 1 });
+  assert.deepEqual(repeatedClient.list.map(item => item.publicationId), ['local-3','local-1']);
+});
+
+test('account work sorting precedes pagination and distinguishes missing views from zero and large counts', () => {
+  const synced = Array.from({ length: 21 }, (_, i) => ({ id: `work-${i}`, publishTime: 200 - i,
+    metrics: i < 19 ? { views: i } : { views: String(9223372036854775786n + BigInt(i)) } }));
+  const publications = [{ id: 'no-metrics', status: 'completed', updated: 500 }];
+  const read = (order, pageNo = 1) => accountWorksPage({ synced, publications, order, pageNo });
+  assert.equal(read('newest').list[0].id, 'no-metrics');
+  assert.equal(read('oldest').list[0].id, 'work-20');
+  assert.deepEqual(read('views').list.slice(0, 2).map(item => item.id), ['work-20','work-19']);
+  assert.equal(read('views').hasMore, true);
+  assert.deepEqual(read('views', 2).list.map(item => item.id), ['work-0','no-metrics']);
+  assert.equal(read('views', 2).hasMore, false);
+});
+
+test('legacy works with an unknown connection require a unique matching client ID', () => {
+  const publications = [
+    { id: 'old-local', sourceTaskId: 'old-remote', linkOnly: true, status: 'completed', updated: 300 },
+    { id: 'other-local', sourceTaskId: 'other-remote', linkOnly: true, status: 'completed', updated: 200 },
+    { id: 'conflicting-local', sourceTaskId: 'old-task', linkOnly: true, status: 'completed', updated: 100 }
+  ];
+  const synced = [
+    { id: 'old-remote', clientTaskId: 'old-local', publishTime: 300 },
+    { id: 'other-remote', publishTime: 200 },
+    { id: 'new-task', clientTaskId: 'conflicting-local', publishTime: 100 }
+  ];
+  const { list, total } = accountWorksPage({ synced, publications, pageNo: 1 });
+  assert.equal(total, 3);
+  assert.deepEqual(list.map(work => work.source), ['workspace', 'other', 'other']);
 });
 
 test('social sync imports all pages, serves stored snapshots and preserves them on a later sync failure', async () => {

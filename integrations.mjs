@@ -38,6 +38,7 @@ function publishedWork(item) {
   }
   return {
     id: item.id, accountId: String(item.accountId), videoId: item.videoId == null ? null : String(item.videoId),
+    clientTaskId: typeof item.clientTaskId === 'string' && item.clientTaskId ? item.clientTaskId : null,
     title: clean(item.title, 300), description: clean(item.description, 5000),
     videoUrl: mediaUrl(item.videoUrl), thumbnailUrl: mediaUrl(item.thumbnailUrl),
     publishTime: timestamp(item.publishTime), createTime: timestamp(item.createTime),
@@ -46,12 +47,13 @@ function publishedWork(item) {
 }
 
 export class IntegrationError extends Error {
-  constructor(message, status, { retryable = false, uncertain = false, retryAfter = 0 } = {}) {
+  constructor(message, status, { retryable = false, uncertain = false, retryAfter = 0, upstreamStatus } = {}) {
     super(message);
     this.status = status;
     this.retryable = retryable;
     this.uncertain = uncertain;
     this.retryAfter = retryAfter;
+    this.upstreamStatus = upstreamStatus;
   }
 }
 
@@ -125,7 +127,7 @@ async function jsonRequest(service, url, { headers = {}, body, timeout = 15000, 
     const detail = status === 401 || status === 403 ? '连接未通过，请检查密钥和服务权限' : status === 402 ? '额度或余额不足' :
       status === 429 ? '操作过于频繁，请稍后再试' : status === 409 ? '可能已有相同任务，请查看任务记录' : `暂时无法完成操作（错误码 ${status}）`;
     throw new IntegrationError(original ? `${service}：${original}（HTTP ${status}）` : `${service}：${detail}。`, retryable ? 503 : 422, {
-      retryable, retryAfter, uncertain: status === 408 || status >= 500 || status === 409
+      retryable, retryAfter, upstreamStatus:status, uncertain: status === 408 || status >= 500 || status === 409
     });
   }
   try {
@@ -382,7 +384,7 @@ export function summarizeProjectSources(config, context) {
 
 export function composeCampaignCopy(config, context,onUsage) {
   return aiObject(config, {
-    instruction: '为已制作的海外社媒短视频撰写文案。使用目标账号语言和受众。TikTok、Instagram、Facebook 把实际发布的正文写在 title 内，建议 65 字以内；YouTube 独立给标题和描述。可提供 1–2 个相关话题，话题只用文字、数字或下划线，避免在文案中重复。若话题放入 title 会超出 100 字就省略。基于成片和事实，不虚构承诺。只返回 JSON {"title":"","description":"","topics":[]}。',
+    instruction: '为已制作的海外社媒短视频撰写文案。使用目标账号语言和受众，语言为 auto 时优先按账号所在国家，无法判断时用英语。TikTok、Instagram、Facebook 把发布正文写在 title 内，最多 captionLimit 字，有空间时尽量控制在 65 字以内；YouTube 独立给不超过 100 字的标题和不超过 captionLimit 字的描述。以成片、项目事实和 manualCopy 为依据，不虚构承诺。recommendTopics 为 true 时，最多推荐 2 个与成片及市场相关的具体话题，避免泛流量词、与 fixedTopics 重复的词和没有依据的节日；不合适则返回空列表。话题只用文字、数字或下划线，单个不超过 35 字，不要把话题写入文案。只返回 JSON {"title":"","description":"","topics":[]}。',
     ...context
   },2048,{onUsage});
 }

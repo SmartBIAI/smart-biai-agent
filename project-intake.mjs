@@ -151,7 +151,7 @@ export function createProjectIntake(db,{file,project,summarize,page=readProjectP
       }
       const template=industries.get(industry||parsed.industry);
       const data={industry:template?.id||'',industryLabel:template?.label||'',sources:collected.map(({text,...source})=>({...source,limited:source.limited||Boolean(text?.length>allowance)})),
-        fields:normalizeFields(template,parsed,readable),warnings,origin};
+        fields:normalizeFields(template,parsed,readable),warnings,origin,preserveSources:body.preserveSources===true};
       const id=randomUUID();
       db.prepare('DELETE FROM project_intake_draft WHERE expires<=?').run(now());
       db.prepare('INSERT INTO project_intake_draft VALUES(?,?,?,?,?,?)').run(id,mode,current?.id??null,current?.revision??null,JSON.stringify(data),now()+lifetime);
@@ -184,7 +184,8 @@ export function createProjectIntake(db,{file,project,summarize,page=readProjectP
       return {...item,value:text,evidence:text?evidence:[],status:text?'confirmed':'missing',alternatives:[]};
     });
     const details=fields.filter(item=>!coreFields.has(item.key)&&item.status==='confirmed').map(item=>item.label+'：'+item.value).join('\n');
-    return {patch,intake:{industry:data.industry,industryLabel:data.industryLabel,sources:data.sources,fields,updated:now(),details},
+    const sources=data.preserveSources?Array.from(new Map([...(current?.intake?.sources||[]),...data.sources].map(source=>[source.id,source])).values()):data.sources;
+    return {patch,intake:{industry:data.industry,industryLabel:data.industryLabel,sources,fields,updated:now(),details},
       consume:()=>{if(!db.prepare('DELETE FROM project_intake_draft WHERE id=? AND mode=?').run(body.intakeId,mode).changes)fail(409,'资料已经保存，请刷新项目。');}};
   }
   return {analyze,apply};

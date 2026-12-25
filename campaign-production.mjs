@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { distinctTopics, publicationTopics } from './web/publication-copy.js';
+export { platformCopy } from './web/publication-copy.js';
 
 export const defaultWorkspace = 'default';
 const fail = (message, status = 422) => { throw Object.assign(new Error(message), { status }); };
@@ -74,6 +76,29 @@ export function accountPositioning(db, scope) {
   };
 }
 
+const dateOffset = (date,offset) => new Date(Date.parse(date+'T00:00Z')+offset*86400000).toISOString().slice(0,10);
+
+export function campaignSchedule(spec,accounts,wallTime) {
+  const issues=[],schedule=[];
+  if(!spec.count||!accounts.length||!['daily','weekly'].includes(spec.frequency)||!/^([01]\d|2[0-3]):[0-5]\d$/u.test(spec.publishAt||''))return {issues,schedule};
+  try{if(wallTime(spec.startsAt,spec.zone)===null)return {issues,schedule};}catch{return {issues,schedule};}
+  const firstDay=spec.startsAt.slice(0,10),clock=spec.startsAt.slice(11);
+  for(let index=0;index<spec.count;index++){
+    const day=dateOffset(firstDay,index*(spec.frequency==='weekly'?7:1));
+    const startsAt=day+'T'+clock;
+    if(wallTime(startsAt,spec.zone)===null)issues.push(`第 ${index+1} 期制作时间 ${startsAt.replace('T',' ')} 处于时区切换，请调整。`);
+    const releases=accounts.map(({id,name})=>{
+      const publishAt=spec.publishTimes?.[id]||spec.publishAt;
+      const publishLocal=dateOffset(day,Number(publishAt<clock))+'T'+publishAt;
+      const valid=publishAt!==clock&&wallTime(publishLocal,spec.zone)!==null;
+      if(!valid)issues.push(`第 ${index+1} 期「${name}」的发布时间 ${publishLocal.replace('T',' ')}${publishAt===clock?'与制作时间相同':'处于时区切换'}，请调整。`);
+      return {accountId:id,publishAt,publishLocal,valid};
+    });
+    schedule.push({startsAt,releases});
+  }
+  return {issues,schedule};
+}
+
 export function plannedProductions(spec, accounts) {
   if (!spec.production) return [];
   return spec.entries.map(entry => {
@@ -100,21 +125,17 @@ export function platformFit(platform,{format,duration}){
 }
 
 export function distributionFields(input) {
-  const values=input.topics??[];
-  if(!Array.isArray(values)||values.length>5||values.some(topic=>typeof topic!=='string'||!/^[#＃]?[\p{L}\p{N}\p{M}_]{1,35}$/u.test(topic.trim())))
-    fail('请输入最多 5 个话题，每个话题最多 35 字，使用文字、数字或下划线。',400);
+  const topics=publicationTopics(input.topics??[]);
   const cover=input.coverMode??'inherit';
   if(!['inherit','none','custom'].includes(cover)||cover==='custom'&&!uuid(input.coverFileId))fail('请选择有效的封面。',400);
-  return {topics:[...new Set(values.map(topic=>topic.trim().replace(/^[#＃]/u,'')))],coverMode:cover,...(cover==='custom'?{coverFileId:input.coverFileId}:{})};
+  return {topics,coverMode:cover,...(cover==='custom'?{coverFileId:input.coverFileId}:{})};
 }
 
-export function platformCopy(platform,{title,description,topics=[]}) {
-  const tags=topics.map(topic=>'#'+topic).filter(tag=>!title.includes(tag)&&!(platform==='YouTube'&&description.includes(tag))).join(' ');
-  const youtube=platform==='YouTube';
-  const copy=youtube?description:title;
-  const joined=[copy,tags].filter(Boolean).join(youtube?'\n\n':' ');
-  if(joined.length>(youtube?1000:100))fail('文案和话题合计超过'+(youtube?' 1000':' 100')+' 字，请缩短后再试。',400);
-  return youtube?{title,description:joined}:{title:joined,description:''};
+export function campaignTopics(settings, accountTopics = [], periodTopics = []) {
+  if (!settings && !periodTopics.length) return null;
+  const mode = settings?.mode || 'fixed';
+  const fixed = mode === 'off' ? [] : publicationTopics(distinctTopics([...(settings?.fixed || []), ...accountTopics, ...periodTopics]));
+  return { mode, fixed };
 }
 
 // Campaign group IDs identify one production request, independent of the number of destinations.

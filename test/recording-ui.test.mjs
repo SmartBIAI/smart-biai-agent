@@ -87,3 +87,65 @@ test('confirmation sends only the currently selected ready drafts', async t => {
   assert.equal(document.querySelector('[data-draft-choice="full"]').checked, false);
   controls.close();
 });
+
+test('the mounted recording workspace exposes source steps, versioned previews, and an explicit single-clip redo', async t => {
+  const {window} = new JSDOM('<article></article>');
+  t.after(() => window.close());
+  const {document} = window;
+  window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  window.HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new window.Event('close')); };
+  window.HTMLMediaElement.prototype.play = async () => {};
+  window.HTMLMediaElement.prototype.pause = () => {};
+  const clip = {purpose:'tutorial', title:'操作教程', revision:2, status:'completed', editable:true,
+    result:{revision:2, duration:20, format:'9:16', exports:['video','cover','subtitles']},
+    history:[{revision:2,exports:['video','cover','subtitles']},{revision:1,exports:['video']}]};
+  const batch = {id:'batch', sourceFileId:'source', fileName:'screen.mp4', sourceDuration:78, created:1, analyzed:true, stage:'ready',
+    scenes:[{label:'打开项目',start:4.25,end:8}], clips:[clip]};
+  const requests = [];
+  const controls = createRecordingControls({document, appPath:'/agent/', escape:String, formatDate:String, upload() {},
+    request:async (route, body) => {
+      requests.push({route,body});
+      if (route === 'projects/project/recordings') return [batch];
+      if (route.includes('/report?')) return {title:clip.title, duration:20, format:'9:16', language:'en', shots:[], quality:{decoded:true}};
+      if (route.endsWith('/redo')) return {...batch, clips:[{...clip, revision:3, status:'queued'}]};
+      throw Error(route);
+    }
+  });
+  const host = document.querySelector('article');
+  await controls.mount(host,{id:'project',name:'录屏验收'},'mock');
+  host.querySelector('[data-recording-tab="source"]').click();
+  assert.match(host.querySelector('[data-recording-source]').textContent,/00:04.250–00:08.000.*打开项目/s);
+  const source = host.querySelector('[data-recording-source] video');
+  host.querySelector('[data-source-scene]').click();
+  assert.equal(source.currentTime,4.25);
+  host.querySelector('[data-recording-reanalyze]').click();
+  const form = document.querySelector('dialog[open] form');
+  assert.equal(form.elements.projectFile.value,'source');
+  assert.equal(form.querySelector('[data-recording-upload]').hidden,true);
+  form.querySelector('[data-source-close]').click();
+  assert.equal(requests.length,1);
+
+  host.querySelector('[data-recording-tab="clips"]').click();
+  host.querySelector('[data-preview]').click();
+  await ready();
+  const dialog = document.querySelector('dialog[open]');
+  assert.match(dialog.textContent,/预览成片/);
+  const select = dialog.querySelector('[data-review-version]');
+  select.value = '1';
+  select.dispatchEvent(new window.Event('change',{bubbles:true}));
+  await ready();
+  assert.match(dialog.querySelector('video').src,/v=1$/);
+  dialog.querySelector('[data-open-full-review]').click();
+  await ready();
+  assert.equal(dialog.querySelector('[data-review-form]'),null);
+  assert.match(dialog.querySelector('.recording-downloads a').href,/v=1&download=1$/);
+  dialog.querySelector('[data-review-close]').click();
+
+  host.querySelector('[data-redo]').click();
+  assert.equal(requests.some(call=>call.route.endsWith('/redo')),false);
+  document.querySelector('[data-redo-confirm]').click();
+  await ready();
+  assert.deepEqual(requests.at(-1),{route:'recordings/batch/tutorial/redo',body:{revision:2}});
+  assert.match(host.querySelector('[data-recording-clips]').textContent,/第 2 版/);
+  controls.unmount();
+});

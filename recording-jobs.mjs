@@ -87,12 +87,18 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
     return {
       id: row.id, projectId: row.project_id, fileName: row.file_name, created: row.created, language:row.language??'auto',
       analyzed: Boolean(analysis), stage: row.stage, analysisError: row.analysis_error || analysis?.automaticIssue,
-      evidence: analysis?.evidence, clips: variants.all(row.id).map(item => {
+      evidence: analysis?.evidence, sourceDuration: analysis?.duration, sourceFileId: row.file_id,
+      scenes: analysis?.steps?.map(({label, start, end}) => ({label, start, end})),
+      clips: variants.all(row.id).map(item => {
         const result = item.result ? JSON.parse(item.result) : null;
         const spec = JSON.parse(item.spec);
-        const history = revisions.all(row.id, item.purpose).map(saved => ({ revision: saved.revision, created: saved.created,
-          review: JSON.parse(saved.review), exports: JSON.parse(saved.result).exports }));
-        if (result && !history.some(entry => entry.revision === result.revision)) history.unshift({ revision: result.revision });
+        const history = revisions.all(row.id, item.purpose).map(saved => {
+          const output = JSON.parse(saved.result);
+          return { revision: saved.revision, created: saved.created, review: JSON.parse(saved.review), exports: output.exports, title: output.title };
+        });
+        if (result && !history.some(entry => entry.revision === result.revision)) {
+          history.unshift({ revision: result.revision, exports: result.exports, title: result.title });
+        }
         return { purpose: item.purpose, title: spec?.title ?? recordingTitle(item.purpose), goal: spec?.goal,
           format: spec?.format, voiceId: spec?.voiceId, draftRevision: spec ? item.draft_revision : undefined,
           draftReady: item.status === 'draft' && Boolean(spec?.shots.length),

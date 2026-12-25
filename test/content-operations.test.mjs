@@ -5,7 +5,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {createAutomation} from '../automation.mjs';
 import {createContentOperations} from '../content-operations.mjs';
 import {models,videoParameters} from '../generation-models.js';
-import {campaignGroups,duplicateMedia} from '../campaign-production.mjs';
+import {campaignGroups,duplicateMedia,platformCopy} from '../campaign-production.mjs';
 
 function setup(t,extra={}){
   const db=new DatabaseSync(':memory:');db.exec('PRAGMA foreign_keys=ON');t.after(()=>db.close());
@@ -14,6 +14,7 @@ function setup(t,extra={}){
   const fileId=randomUUID();const model=models.find(m=>m.id==='seedance-2-5-v7-261209');
   const account=async(_mode,id)=>{if(!authorized||!['101','102','103','104'].includes(id))throw Object.assign(Error('账号未授权'),{status:422});return {id,name:`账号 ${id}`,platform:['101','104'].includes(id)?'TikTok':id==='102'?'YouTube':'Instagram',country:id==='101'?'JP':'DE',authStatus:20};};
   const automation=createAutomation(db,{now:()=>clock,connection:()=>['video','social'],parameters:async body=>videoParameters(body,models,true),account,
+    campaignBudget:(mode,id)=>operations.campaignBudget(mode,id),
     video:id=>videos.get(id),publication:id=>publications.get(id),quote:async body=>{quotes.push(structuredClone(body));return {parameters:body,credits:12};},generate:body=>videos.set(body.id,{id:body.id,credits:body.credits,status:'generating',parameters:structuredClone(body)}),
     publish:async(body,_mode,{beforeInsert,awaitingReview})=>{beforeInsert();publications.set(body.id,{...body,status:awaitingReview?'awaiting_review':'scheduled'});},reviewPublication:(id,mode,changes)=>Object.assign(publications.get(id),changes,{status:changes.action==='approve'?'scheduled':'rejected'}),
     resolveContent:(mode,body)=>operations.resolveContent(mode,body),compose:(mode,input)=>operations.compose(mode,input),...extra.automation});
@@ -24,6 +25,119 @@ function setup(t,extra={}){
   const planInput=(project,patch={})=>({name:'测试计划',projectId:project.id,goal:'新品推广',direction:'多种创意展示产品',language:'auto',accountIds:['101','102'],count:2,frequency:'daily',zone:'UTC',startsAt:'2026-12-10T08:01',publishAt:'09:00',policy:'review',maxCredits:15,totalCredits:30,video:{model:model.id,ratio:'9:16',resolution:'720p',duration:6,audio:false},entries:[{theme:'使用场景',idea:'晨间饮品'},{theme:'产品细节',idea:'展示杯柄'}],...patch});
   return {db,automation,operations,fileId,model,videos,publications,compositions,quotes,suggestions,createProject,planInput,at:value=>{clock=Date.parse(value);},complete:()=>{for(const video of videos.values())Object.assign(video,{status:'completed',expiresAt:clock+86400000});},scope:()=>{scope='ai-2';},authorize:value=>{authorized=value;},repeat:()=>{repeat=true;}};
 }
+
+test('budget preview has no side effects and retries only a selected failed slot after confirming its new deadline',async t=>{
+  const h=setup(t),project=await h.createProject();
+  let plan=await h.operations.saveCampaign('mock',h.planInput(project,{maxCredits:5,totalCredits:35}));
+  plan=h.operations.manageCampaign('mock',{id:plan.id,revision:plan.revision,action:'enable'});
+  h.at('2026-12-10T08:02Z');
+  await h.automation.tick();
+  plan=h.operations.campaign('mock',plan.id);
+  assert.equal(plan.runs.length,2);
+  assert.ok(plan.runs.every(run=>run.budgetFailure==='single-budget'));
+  const [selected,other]=plan.runs;
+  h.db.prepare('UPDATE automation_run SET failure_code=NULL WHERE id=?').run(selected.id);
+  assert.equal(h.automation.run('mock',selected.id).budgetFailure,'single-budget');
+  h.at('2026-12-10T09:30Z');
+  const body={id:plan.id,revision:plan.revision,maxCredits:15,totalCredits:60,runIds:[selected.id]};
+  await assert.rejects(h.operations.previewCampaignBudget('mock',body),/新的未来时间/);
+  const blocked=await h.operations.previewCampaignBudget('mock',{...body,maxCredits:10,planned:'2026-12-10T19:00'});
+  assert.equal(blocked.token,null);
+  assert.match(blocked.issues.join(),/超过单条上限/);
+  const preview=await h.operations.previewCampaignBudget('mock',{...body,planned:'2026-12-10T19:00'});
+  assert.deepEqual([preview.credits,preview.reserved],[12,0]);
+  assert.equal(h.videos.size,0);
+  assert.equal(h.operations.campaign('mock',plan.id).totalCredits,35);
+  const updated=await h.operations.confirmCampaignBudget('mock',{id:plan.id,token:preview.token});
+  assert.equal(updated.totalCredits,60);
+  assert.equal(updated.runs.find(run=>run.id===selected.id).status,'pending');
+  assert.equal(updated.runs.find(run=>run.id===other.id).status,'failed');
+  assert.ok(updated.rules.filter(rule=>rule.day===2).every(rule=>rule.maxCredits===15));
+  await assert.rejects(h.operations.confirmCampaignBudget('mock',{id:plan.id,token:preview.token}),/重新预览/);
+  await h.automation.tick();
+  assert.equal(h.videos.size,1);
+  assert.equal(h.operations.campaign('mock',plan.id).reservedCredits,12);
+  h.complete();
+  await h.automation.tick();
+  await h.automation.tick();
+  const result=h.automation.run('mock',selected.id);
+  assert.equal(result.status,'awaiting_review');
+  assert.match(result.budgetRetries[0].error,/超过单次上限/);
+  assert.equal(result.publishAt,Date.parse('2026-12-10T19:00Z'));
+  assert.equal(h.publications.size,1);
+});
+
+test('budget retry quotes a shared production once and stops if the execution price exceeds the confirmed amount',async t=>{
+  let price=12;
+  const priced=[];
+  const h=setup(t,{automation:{quote:async body=>{priced.push(body.id);return {parameters:body,credits:price};}}});
+  for(const id of ['101','102'])h.operations.profiles.save('mock',id,{revision:0,market:'US',focus:'品牌讲解',audience:'新用户',language:'en'});
+  const project=await h.createProject();
+  let plan=await h.operations.saveCampaign('mock',h.planInput(project,{count:1,maxCredits:5,totalCredits:8,entries:[{theme:'产品展示',idea:'展示杯柄'}],
+    production:{kind:'ai',share:true,format:'9:16'}}));
+  plan=h.operations.manageCampaign('mock',{id:plan.id,revision:plan.revision,action:'enable'});
+  h.at('2026-12-10T08:02Z');
+  await h.automation.tick();
+  await h.automation.tick();
+  plan=h.operations.campaign('mock',plan.id);
+  assert.ok(plan.runs.every(run=>run.budgetFailure==='single-budget'));
+  const quoteCount=priced.length;
+  const preview=await h.operations.previewCampaignBudget('mock',{id:plan.id,revision:plan.revision,maxCredits:20,totalCredits:40,runIds:plan.runs.map(run=>run.id)});
+  assert.equal(preview.credits,12);
+  assert.equal(priced.length,quoteCount+1);
+  assert.equal(new Set(preview.items.map(run=>run.groupId)).size,1);
+  await h.operations.confirmCampaignBudget('mock',{id:plan.id,token:preview.token});
+  price=18;
+  await h.automation.tick();
+  await h.automation.tick();
+  assert.equal(h.videos.size,0);
+  assert.ok(h.operations.campaign('mock',plan.id).runs.every(run=>run.budgetFailure==='retry-quote'));
+});
+
+test('legacy AI campaigns honor plan, account and period tags, preserve manual copy, and expose the actual platform text',async t=>{
+  let h;
+  const captions=[];
+  h=setup(t,{automation:{
+    composeCopy:async(_mode,input)=>{
+      captions.push(input);
+      return {title:'AI generated caption',description:'The finished tutorial',topics:['smartbiai','Cup','RelevantTopicWithALongName']};
+    },
+    publish:async(body,_mode,{beforeInsert,awaitingReview})=>{
+      beforeInsert();
+      const platform=body.accountId==='102'?'YouTube':'TikTok';
+      h.publications.set(body.id,{...body,...platformCopy(platform,body),status:awaitingReview?'awaiting_review':'scheduled'});
+    }
+  }});
+  const project=await h.createProject(),title='A'.repeat(71);
+  const input=h.planInput(project,{maxCredits:20,totalCredits:80,topicSettings:{mode:'auto',fixed:['#SmartBIAI']},
+    accountDistribution:{'102':{topics:['ProductGuide']}}});
+  input.entries[0].topics=['#Christmas','#SMARTBIAI'];
+  input.entries[0].copyByAccount={'101':{title},'102':{title:'Manual tutorial',description:'Demo #SmartBIAIPlus'}};
+  const preview=await h.operations.planDraft('mock',input);
+  assert.ok(preview.ready,preview.issues.join());
+  assert.deepEqual(preview.topicPreviews[0]['101'].fixed,['SmartBIAI','Christmas']);
+  assert.match(preview.topicPreviews[0]['102'].description,/#SmartBIAIPlus\n\n#SmartBIAI #ProductGuide #Christmas$/);
+  let plan=await h.operations.saveCampaign('mock',input);
+  plan=h.operations.manageCampaign('mock',{id:plan.id,revision:plan.revision,action:'enable'});
+  for(const date of ['2026-12-10T08:02Z','2026-12-11T08:02Z']){
+    h.at(date);
+    await h.automation.tick();
+    h.complete();
+    await h.automation.tick();
+    await h.automation.tick();
+  }
+  const runs=h.operations.campaign('mock',plan.id).runs;
+  const tiktok=runs.find(run=>run.day===1&&run.accountId==='101');
+  const youtube=runs.find(run=>run.day===1&&run.accountId==='102');
+  assert.equal(captions.length,4);
+  assert.equal(tiktok.title,title);
+  assert.deepEqual(tiktok.topics,['SmartBIAI','Christmas','Cup']);
+  assert.equal(tiktok.publishedCopy.title,title+' #SmartBIAI #Christmas #Cup');
+  assert.equal(youtube.publishedCopy.title,'Manual tutorial');
+  assert.match(youtube.publishedCopy.description,/#SmartBIAIPlus\n\n#SmartBIAI #ProductGuide #Christmas #Cup/);
+  assert.ok(runs.filter(run=>run.day===2).every(run=>!run.topics.includes('Christmas')));
+  assert.equal(h.publications.size,4);
+});
 
 test('project drafts retain attachments and project revisions; plan suggestions use selected accounts and changed requirements invalidate entries',async t=>{
   const h=setup(t),p=await h.createProject();assert.equal(p.revision,1);assert.equal(p.files[0].id,h.fileId);
@@ -36,6 +150,40 @@ test('project drafts retain attachments and project revisions; plan suggestions 
   const changed=await h.operations.planDraft('mock',{count:3},complete.proposal);assert.equal(changed.ready,false);assert.equal(changed.proposal.entries,undefined);
   await assert.rejects(h.operations.saveCampaign('mock',{...h.planInput(edited),expectedProjectRevision:1}),/项目资料已有更新/);
   assert.equal(h.automation.list('mock').rules.length,0);
+});
+
+test('campaign preview and save validate each account and period against the same local schedule',async t=>{
+  const h=setup(t),project=await h.createProject();
+  const input=h.planInput(project,{zone:'America/New_York',startsAt:'2027-03-13T01:30',publishAt:'18:00',publishTimes:{'102':'02:30'}});
+  const invalid=await h.operations.planDraft('mock',input);
+  assert.equal(invalid.ready,false);
+  assert.equal(invalid.schedule[0].releases[1].valid,true);
+  assert.equal(invalid.schedule[1].releases[1].valid,false);
+  assert.match(invalid.issues.join(' '),/第 2 期「账号 102」.*处于时区切换/);
+  await assert.rejects(h.operations.saveCampaign('mock',input),/第 2 期「账号 102」/);
+  input.publishTimes['102']='00:30';
+  const valid=await h.operations.planDraft('mock',input);
+  assert.equal(valid.ready,true,valid.issues.join(' '));
+  assert.equal(valid.schedule[0].releases[1].publishLocal,'2027-03-14T00:30');
+  assert.equal((await h.operations.saveCampaign('mock',input)).rules.find(rule=>rule.accountId==='102').publishAt,'00:30');
+});
+
+test('independent AI campaigns use account guidance and apply fixed copy only to its account and period',async t=>{
+  const h=setup(t),project=await h.createProject();
+  const input=h.planInput(project,{accountIds:['102'],accountGuidance:{'102':'本账号强调耐用性'},accountDistribution:{'102':{topics:['Tutorial'],coverMode:'none'}}});
+  input.entries[0].copyByAccount={'102':{title:'只用于第一期的标题',description:'只用于第一期的正文'}};
+  const saved=await h.operations.saveCampaign('mock',input);
+  h.operations.manageCampaign('mock',{id:saved.id,revision:saved.revision,action:'enable'});
+  for(const time of ['2026-12-10T08:01Z','2026-12-11T08:01Z']){
+    h.at(time);await h.automation.tick();h.complete();await h.automation.tick();await h.automation.tick();
+  }
+  assert.ok(h.compositions.every(item=>item.direction.includes('本账号强调耐用性')));
+  const [first,second]=h.operations.campaign('mock',saved.id).runs.sort((a,b)=>a.day-b.day);
+  assert.equal(h.publications.get(first.publicationId).title,'只用于第一期的标题');
+  assert.equal(h.publications.get(first.publicationId).description,'只用于第一期的正文');
+  assert.equal(h.publications.get(second.publicationId).description,'本地语言描述');
+  assert.deepEqual(h.publications.get(second.publicationId).topics,['Tutorial']);
+  assert.equal(h.publications.get(second.publicationId).coverMode,'none');
 });
 
 test('campaign recording shares one revision across platforms and holds the same-platform duplicate independently',async t=>{

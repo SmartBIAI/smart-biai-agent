@@ -8,7 +8,7 @@ export function migrateLive(database) {
     attempts: 'INTEGER NOT NULL DEFAULT 0', error: 'TEXT', upstream_status: 'TEXT' };
   for (const [name, columns] of Object.entries({
     generation: { ...common, state: 'TEXT', payload: 'TEXT', link_expires: 'INTEGER' },
-    publication: { ...common, payload: 'TEXT', account_snapshot: 'TEXT', video_scope: 'TEXT', recording_source: 'TEXT',distribution_options:'TEXT',review_note:'TEXT' }
+    publication: { ...common, payload: 'TEXT', account_snapshot: 'TEXT', video_scope: 'TEXT', social_workspace: 'TEXT', recording_source: 'TEXT',distribution_options:'TEXT',review_note:'TEXT' }
   })) {
     const existing = new Set(database.prepare(`PRAGMA table_info(${name})`).all().map(column => column.name));
     for (const [field, type] of Object.entries(columns)) {

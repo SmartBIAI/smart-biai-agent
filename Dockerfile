@@ -37,7 +37,7 @@ COPY server.mjs integrations.mjs live-jobs.mjs mock.mjs media-storage.mjs web-ac
 COPY image-jobs.mjs generation-models.js ./
 COPY agent.mjs agent-mock.mjs ./
 COPY web-sessions.mjs ./
-COPY account-tags.mjs social-data.mjs ./
+COPY account-tags.mjs social-data.mjs account-works.mjs ./
 COPY automation.mjs automation-draft.mjs ./
 COPY content-operations.mjs campaign-production.mjs campaign-usage.mjs ./
 COPY project-intake.mjs project-sources.mjs project-pdf.mjs ./
@@ -45,6 +45,7 @@ COPY recording-jobs.mjs recording-media.mjs recording-analysis.mjs recording-pac
 COPY web/index.html web/app.js web/styles.css web/workbench.css ./web/
 COPY web/account-properties.js web/account-tag-controls.js ./web/
 COPY web/automation.js ./web/
+COPY web/publication-copy.js ./web/
 COPY web/content-operations.js ./web/
 COPY web/recording.js ./web/
 COPY web/login.html web/login.js web/login.css ./web/

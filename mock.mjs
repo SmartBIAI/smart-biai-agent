@@ -1,4 +1,5 @@
 import { models, imageModels, normalizeGenerationIntent } from './generation-models.js';
+import { accountWorksPage } from './account-works.mjs';
 export { models, imageModels };
 
 export const accounts = [
@@ -21,12 +22,11 @@ const sampleWorks = [
   { id: 'sample-102-1', accountId: '102', title: '桌面收纳入门', description: '演示整理桌面的第一步。', publishTime: Date.UTC(2026, 11, 5, 10), ai: false, metrics: {} }
 ];
 
-export function mockAccountWorks(accountId, pageNo) {
-  const works = sampleWorks.filter(item => item.accountId === accountId);
-  const list = works.slice((pageNo - 1) * 20, pageNo * 20).map(item => ({
+export function mockAccountWorks(accountId, pageNo, options = {}) {
+  const synced = sampleWorks.filter(item => item.accountId === accountId).map(item => ({
     ...item, videoUrl: './demo-assets/sample-video.mp4', thumbnailUrl: './demo-assets/sample-cover.jpg'
   }));
-  return { list, total: works.length, hasMore: pageNo * 20 < works.length };
+  return accountWorksPage({ synced, pageNo, ...options });
 }
 
 export function generationResult(id, completedAt) {

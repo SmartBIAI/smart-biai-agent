@@ -18,6 +18,7 @@ import { webAccess } from './web-access.mjs';
 import { createWebSessions } from './web-sessions.mjs';
 import { accountTagScope, createAccountTags } from './account-tags.mjs';
 import { createSocialData } from './social-data.mjs';
+import { accountWorksPage, workOrders, workSources } from './account-works.mjs';
 import { createAutomation, wallTime } from './automation.mjs';
 import { automationDraftChanges, collectAutomationDraft } from './automation-draft.mjs';
 import { createContentOperations } from './content-operations.mjs';
@@ -62,6 +63,7 @@ database.exec(`
   CREATE TABLE IF NOT EXISTS uploaded_file (id TEXT PRIMARY KEY, name TEXT NOT NULL, size INTEGER NOT NULL);
 `);
 migrateLive(database);
+database.exec('CREATE INDEX IF NOT EXISTS idx_publication_account_works ON publication(mode,social_workspace,account,status)');
 const campaignUsage=createCampaignUsage(database,{rates:()=>{
   try{return JSON.parse(process.env.BIAI_CAMPAIGN_COST_RATES||'{}');}catch{return {};}
 }});
@@ -94,10 +96,18 @@ if (!Number.isInteger(socialSyncMinutes) || socialSyncMinutes < 1 || socialSyncM
   throw new Error('BIAI_SOCIAL_SYNC_MINUTES must be an integer from 1 to 10080');
 }
 const socialData = createSocialData(database, { connection: socialConnection, client: socialClient, interval: socialSyncMinutes * 60_000 });
+let publicationScopeChecked;
 
 function socialConnection() {
   const config = configuration('social');
-  return config.ready ? { ...config, workspace: accountTagScope('live', config.appId) } : null;
+  if (!config.ready) return null;
+  const workspace = accountTagScope('live', config.appId);
+  if (publicationScopeChecked !== config.scope) {
+    database.prepare("UPDATE publication SET social_workspace=? WHERE mode='live' AND social_workspace IS NULL AND scope=?")
+      .run(workspace, config.scope);
+    publicationScopeChecked = config.scope;
+  }
+  return { ...config, workspace };
 }
 
 function socialAccounts(mode, refresh = false) {
@@ -108,11 +118,29 @@ function socialAccounts(mode, refresh = false) {
   return { ...catalog, accounts: accountTags.enrich(config.workspace, catalog.accounts) };
 }
 
-function socialWorks(mode, id, pageNo, refresh = false) {
-  if (mode === 'mock') return mockAccountWorks(id, pageNo);
-  const config = socialConnection();
-  if (!config) fail(422, '请在连接设置填写社媒 App ID 和 Access Token。');
-  return socialData.works(config, id, pageNo, refresh);
+function socialWorks(mode, id, pageNo, { refresh = false, source = 'all', order = 'newest' } = {}) {
+  if (!workSources.includes(source) || !workOrders.includes(order)) fail(400, '作品来源或排序无效。');
+  const config = mode === 'live' ? socialConnection() : null;
+  if (mode === 'live' && !config) fail(422, '请在连接设置填写社媒 App ID 和 Access Token。');
+  const snapshot = config && socialData.snapshotWorks(config, id, refresh);
+  const rows = config
+    ? database.prepare(`SELECT * FROM publication WHERE mode='live' AND (social_workspace=? OR social_workspace IS NULL) AND account=?
+        AND status IN ('completed','queued_upstream','submitting','publishing','unknown')`).all(config.workspace,id)
+    : database.prepare("SELECT * FROM publication WHERE mode='mock' AND social_workspace IS NULL AND account=? AND status='completed'").all(id);
+  const reportedClients = new Set(snapshot?.synced.map(work => work.clientTaskId));
+  const publications = rows.filter(row => !config || row.social_workspace || reportedClients.has(row.id)).map(row => {
+    // A legacy task from an unknown connection needs its client ID confirmed by this account's sync.
+    const item = { ...publicationView(row), linkOnly: Boolean(config && !row.social_workspace) };
+    if (item.status !== 'completed') return item;
+    const recording = item.recording;
+    const generation = item.generationId ? getGeneration.get(item.generationId) : null;
+    const videoUrl = recording
+      ? `${access.basePath}/api/recordings/${recording.batchId}/${recording.purpose}/video?mode=${mode}&v=${recording.revision}`
+      : generation?.mode === mode ? generationView(generation, mode).url : null;
+    return { ...item, videoUrl };
+  });
+  const options = { publications, source, order };
+  return snapshot ? accountWorksPage({ ...snapshot, pageNo, ...options }) : mockAccountWorks(id, pageNo, options);
 }
 
 function tagScope(mode) { return accountTagScope(mode, mode === 'live' ? configuration('social').appId : ''); }
@@ -250,19 +278,22 @@ async function getUpload(id) {
   return { id: file.id, name: file.name, size: file.size, path };
 }
 
-async function sendUploadedFile(id, response, preview) {
+async function sendUploadedFile(id, request, response, preview) {
   const file = await getUpload(id);
   if (preview) {
-    response.setHeader('Content-Type', await previewImageType(file.path, file.name));
-    response.setHeader('Content-Disposition', 'inline');
+    const extension = extname(file.name).toLowerCase();
+    const media = mediaTypes[extension];
+    if (!media) fail(415, '这个文件无法预览。');
+    const mime = media[0] === 'image' ? await previewImageType(file.path, file.name) : media[1];
     response.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
-  } else {
-    const filename = encodeURIComponent(file.name).replace(/['()*]/g, character => `%${character.charCodeAt(0).toString(16)}`);
-    response.setHeader('Content-Type', 'application/octet-stream');
-    response.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${filename}`);
+    return sendMediaFile(request, response, { ...file, mime }, extension, 'inline');
   }
+  const filename = encodeURIComponent(file.name).replace(/['()*]/g, character => `%${character.charCodeAt(0).toString(16)}`);
+  response.setHeader('Content-Type', 'application/octet-stream');
+  response.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${filename}`);
   response.setHeader('Content-Length', file.size);
-  await pipeline(createReadStream(file.path), response);
+  if (request.method === 'HEAD') response.end();
+  else await pipeline(createReadStream(file.path), response);
 }
 
 async function sendSharedMedia(request, response, url, match) {
@@ -419,10 +450,10 @@ async function createPublication(body, mode, { beforeInsert, awaitingReview = fa
   }
   beforeInsert?.();
   database.prepare(`INSERT INTO publication
-    (id, generation_id, account, title, description, cover, ai, planned, zone, status, created, updated, mode, scope, video_scope, account_snapshot, recording_source,distribution_options)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,?)`).run(id, generationId, account.id, title, description, cover, ai,
+    (id, generation_id, account, title, description, cover, ai, planned, zone, status, created, updated, mode, scope, social_workspace, video_scope, account_snapshot, recording_source,distribution_options)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, generationId, account.id, title, description, cover, ai,
     planned, zone, awaitingReview ? 'awaiting_review' : planned === null ? 'queued' : 'scheduled', now, now, mode, connection.scope ?? null,
-    generation?.scope ?? null, live ? JSON.stringify(account) : null, recording && JSON.stringify(recording),storedDistribution);
+    live ? accountTagScope(mode, connection.appId) : null, generation?.scope ?? null, live ? JSON.stringify(account) : null, recording && JSON.stringify(recording),storedDistribution);
   return publicationView(getPublication.get(id));
 }
 
@@ -613,6 +644,7 @@ function configure(name, body) {
     const canKeep = name !== 'ai' || previous.provider === next.provider;
     next.encrypted = body.clearSecret === true ? null : input ? seal(input) : canKeep ? previous.encrypted ?? null : null;
   }
+  if (name === 'social') socialConnection();
   saveSetting.run(name, JSON.stringify(next));
   return settingView(name);
 }
@@ -872,6 +904,7 @@ function createGeneration(body, mode) {
 
 const automation = createAutomation(database, {
   usage:campaignUsage.record,
+  campaignBudget:(mode,id)=>contentOperations.campaignBudget(mode,id),
   positioning:(mode,id)=>contentOperations.profiles.get(mode,id),
   connection: (mode, kind) => {
     if (mode === 'mock') return 'mock';
@@ -938,14 +971,17 @@ const automation = createAutomation(database, {
     if(approvalRequired)recordingJobs.approved(mode,reference);
   },
   selectRecording:campaignApprovedAsset,
-  composeCopy:(mode,{rule,account})=>{
+  composeCopy:(mode,{rule,account,fixedTopics,recommendTopics,captionLimit})=>{
     const {project,target,theme,idea,language,brief}=rule.content;
     const clip=rule.media?.reference ? recordingJobs.report(mode,rule.media.reference.batchId,rule.media.reference.purpose,rule.media.reference.revision) : null;
-    if(mode==='mock')return {title:`${theme.slice(0,55)} · ${account.name.slice(0,36)}`,description:`${clip?.title||theme} · ${account.platform} · ${target.positioning.audience}`.slice(0,1000)};
+    if(mode==='mock')return {title:`${theme.slice(0,44)} · ${account.name.slice(0,18)}`,
+      description:[clip?.title||theme,account.platform,target?.positioning?.audience].filter(Boolean).join(' · '),
+      topics:recommendTopics?[theme.normalize('NFKC').replace(/[^\p{L}\p{N}\p{M}_]/gu,'').slice(0,18)].filter(Boolean):[]};
     return composeCampaignCopy(configuration('ai'),{
       project:{name:project.name,facts:project.facts,brand:project.brand,cta:project.cta,constraints:project.constraints,productVersion:project.productVersion,industryDetails:project.industryDetails},
-      theme,idea,brief,language,account:target,
-      clip:clip ? {title:clip.title,narration:clip.shots.map(shot=>shot.text)} : generationView(getGeneration.get(rule.content.production.id),mode).parameters.prompt
+      theme,idea,brief,language,account:target??{name:account.name,platform:account.platform,country:account.country},
+      fixedTopics,recommendTopics,captionLimit,manualCopy:rule.content.copy,
+      clip:clip ? {title:clip.title,narration:clip.shots.map(shot=>shot.text)} : rule.video?.prompt
     },usage=>campaignUsage.record(mode,'copyModel',rule.content,usage));
   }
 });
@@ -1328,7 +1364,7 @@ async function api(request, path, searchParams) {
       if (!/^[1-9]\d{0,7}$/.test(page)) fail(400, '作品页码无效。');
       const accountId = works[1];
       const pageNo = Number(page);
-      return socialWorks(mode, accountId, pageNo);
+      return socialWorks(mode, accountId, pageNo,{ source:searchParams.get('source')??'all',order:searchParams.get('order')??'newest' });
     }
     if (path === '/api/account-tags') return accountTags.snapshot(tagScope(mode));
     if (path === '/api/images') return imageJobs.list(mode);
@@ -1338,10 +1374,11 @@ async function api(request, path, searchParams) {
     if (path === '/api/publications') return database.prepare('SELECT * FROM publication WHERE mode = ? ORDER BY created DESC').all(mode).map(publicationView);
   }
   if (method === 'POST') {
-    const body = await readBody(request, conversation ? 2_000_000 : path==='/api/projects/analyze'?480_000:undefined);
+    const largeCampaignBody=['/api/campaigns/preview','/api/campaigns/save'].includes(path);
+    const body = await readBody(request, conversation||largeCampaignBody ? 2_000_000 : path==='/api/projects/analyze'?480_000:undefined);
     if (path === '/api/accounts/sync') return socialAccounts(mode, true);
     const refreshWorks = path.match(/^\/api\/accounts\/([1-9]\d{0,18})\/works\/sync$/);
-    if (refreshWorks) return socialWorks(mode, refreshWorks[1], 1, true);
+    if (refreshWorks) return socialWorks(mode, refreshWorks[1], 1,{ refresh:true,source:body.source,order:body.order });
     if (path === '/api/recordings') return recordingJobs.create(mode,body,{actor:operator()});
     if (path === '/api/recordings/from-conversation') {
       const conversationId = validId(body.conversationId);
@@ -1387,6 +1424,8 @@ async function api(request, path, searchParams) {
     if (path === '/api/campaigns/preview') return contentOperations.planDraft(mode,body);
     if (path === '/api/campaigns/save') return contentOperations.saveCampaign(mode,{...body,actor:operator()});
     if (path === '/api/campaigns/manage') return contentOperations.manageCampaign(mode,body);
+    if (path === '/api/campaigns/budget-preview') return contentOperations.previewCampaignBudget(mode,body);
+    if (path === '/api/campaigns/budget') return contentOperations.confirmCampaignBudget(mode,{...body,actor:operator()});
     if (path === '/api/campaigns/approve-group') return automation.approveGroup(mode,validId(body.id),validId(body.productionId),body.items,operator());
     if (path === '/api/campaigns/refresh-preview') return contentOperations.refreshCampaign(mode,body);
     if (path === '/api/campaigns/refresh') return contentOperations.refreshCampaign(mode,{...body,actor:operator()},true);
@@ -1452,6 +1491,7 @@ const assets = new Map([
   ['/account-tag-controls.js', ['account-tag-controls.js', 'text/javascript']],
   ['/content-operations.js', ['content-operations.js', 'text/javascript']],
   ['/recording.js', ['recording.js', 'text/javascript']],
+  ['/publication-copy.js', ['publication-copy.js', 'text/javascript']],
   ['/automation.js', ['automation.js', 'text/javascript']]
 ]);
 const demoAssets = new Set(['/demo-assets/sample-video.mp4', '/demo-assets/sample-cover.jpg']);
@@ -1596,9 +1636,9 @@ const server = createServer(async (request, response) => {
       return await sendMediaFile(request, response, { path: file, size: (await stat(file)).size }, extname(file), 'inline');
     }
     const upload = path.match(/^\/api\/files\/([a-f\d-]+)(\/preview)?$/i);
-    if (request.method === 'GET' && upload) {
+    if (['GET', 'HEAD'].includes(request.method) && upload) {
       response.setHeader('Cache-Control', 'no-store');
-      await sendUploadedFile(upload[1], response, Boolean(upload[2]));
+      await sendUploadedFile(upload[1], request, response, Boolean(upload[2]));
       return;
     }
     if (request.method === 'GET' && assets.has(path)) {

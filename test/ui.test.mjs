@@ -42,8 +42,12 @@ async function app({ agentReply, initialAccounts, initialPublications, initialGe
     const body = typeof options.body === 'string' ? JSON.parse(options.body) : options.body;
     requests.push({ path, body });
     try {
-      const workPage = path.match(/^accounts\/(\d+)\/works\?pageNo=(\d+)$/);
-      let data = workPage ? await historyWorks(workPage[1], Number(workPage[2])) :
+      const workPage = path.match(/^accounts\/(\d+)\/works\?(.+)$/);
+      const query = workPage && new URLSearchParams(workPage[2]);
+      let data = workPage ? await historyWorks(workPage[1], Number(query.get('pageNo')), {
+        source: query.get('source') ?? 'all', order: query.get('order') ?? 'newest',
+        publications: (initialPublications || []).filter(item => item.accountId === workPage[1])
+      }) :
         path === 'accounts' ? { accounts: initialAccounts || defaultAccounts, limited: false } :
         path === 'account-tags' ? body ? tagStore.save(scope, body) : tagStore.snapshot(scope) :
         path === 'account-tags/assign' ? tagStore.assign(scope, body) : path === 'account-tags/delete' ? tagStore.remove(scope, body) :
@@ -248,10 +252,10 @@ async function accountPage() {
 test('account and work lists independently add 20 rows on scroll and reset works when changing accounts', async () => {
   const ui = await accountPage(); const {document} = ui;
   try {
-    document.querySelector('[data-tab="local"]').click();
+    document.querySelector('[data-tab="workspace"]').click();
     const left = document.querySelector('#account-table');
     assert.equal(left.querySelectorAll('tbody tr').length,20);
-    assert.equal(document.querySelectorAll('#account-works .work-row').length,20);
+    await until(() => document.querySelectorAll('#account-works .work-row').length === 20, 'first work page');
     scrollBottom(ui,left);
     assert.equal(left.querySelectorAll('tbody tr').length,40); assert.equal(left.scrollTop,1700);
     assert.equal(document.querySelectorAll('#account-works .work-row').length,20);
@@ -259,14 +263,47 @@ test('account and work lists independently add 20 rows on scroll and reset works
     scrollBottom(ui,left); assert.equal(left.querySelectorAll('tbody tr').length,65);
     assert.equal(left.querySelector('[data-action="load-account-list"]'),null);
     const right = document.querySelector('#account-works');
-    scrollBottom(ui,right); assert.equal(right.querySelectorAll('.work-row').length,40);
+    scrollBottom(ui,right); await until(() => right.querySelectorAll('.work-row').length === 40, 'second work page');
     assert.equal(left.querySelectorAll('tbody tr').length,65); assert.equal(right.scrollTop,1700);
-    scrollBottom(ui,right); assert.equal(right.querySelectorAll('.work-row').length,47);
+    scrollBottom(ui,right); await until(() => right.querySelectorAll('.work-row').length === 47, 'last work page');
     assert.equal(right.querySelector('[data-action="load-account-list"]'),null);
     assert.equal(right.querySelector('.work-row strong').textContent,'作品1000-46');
     document.querySelector('[data-action="account"][data-id="1001"]').click();
-    assert.equal(document.querySelectorAll('#account-works .work-row').length,20);
+    await until(() => document.querySelectorAll('#account-works .work-row').length === 20, 'first page for the next account');
     assert.equal(document.querySelector('#account-works').scrollTop,0); assert.equal(left.scrollTop,1700);
+  } finally { await ui.close(); }
+});
+
+test('account work sources share details and can reorder works while retaining the workspace task link', async () => {
+  const publication = { id: 'local-work', accountId: '101', title: '工作台作品', status: 'completed', updated: 1, zone: 'UTC' };
+  const ui = await app({ initialPublications: [publication] });
+  const { document } = ui;
+  try {
+    ui.window.location.hash = '#accounts';
+    const rows = () => [...document.querySelectorAll('#account-works .work-row')];
+    const buttons = () => [...document.querySelectorAll('[data-action="account-work-tab"]')];
+    await until(() => rows().length === 3, 'all works include both sources');
+    assert.deepEqual(buttons().map(button => button.textContent), ['全部', '工作台发布', '其他来源']);
+    assert.equal(buttons()[0].getAttribute('aria-pressed'), 'true');
+    ui.change(document.querySelector('#account-work-order'), 'oldest');
+    await until(() => rows()[0]?.textContent.includes(publication.title), 'oldest includes the local work first');
+    assert.equal(document.querySelector('.work-task-link').getAttribute('href'), '#tasks/local-work');
+    rows()[0].click();
+    const dialog = document.querySelector('#account-data-dialog');
+    assert.ok(dialog.open);
+    assert.equal(dialog.querySelector('[data-work-task]').getAttribute('href'), '#tasks/local-work');
+    assert.doesNotMatch(dialog.textContent, /在 TikTok 查看/);
+    dialog.close();
+    buttons()[2].click();
+    await until(() => rows().length === 2, 'other source only');
+    assert.equal(document.querySelector('.work-task-link'), null);
+    rows()[0].click();
+    assert.ok(dialog.open);
+    assert.equal(dialog.querySelector('[data-work-task]'), null);
+    dialog.close();
+    buttons()[1].click();
+    await until(() => rows().length === 1 && rows()[0].textContent.includes(publication.title), 'workspace source only');
+    assert.equal(document.querySelector('#account-work-order').value, 'oldest');
   } finally { await ui.close(); }
 });
 
@@ -302,7 +339,7 @@ test('history shows account and work metrics and ignores a late page after switc
     if (id === '102') return mockAccountWorks(id, page);
     if (page === 2) return pending;
     const pageData = mockAccountWorks(id, 1);
-    const rows = Array.from({ length: 20 }, (_, index) => ({ ...pageData.list[index % 2], id: `history-${index}` }));
+    const rows = Array.from({ length: 20 }, (_, index) => ({ ...pageData.list[index % 2], key: `history-${index}`, id: `history-${index}` }));
     return { list: rows, total: 21, hasMore: true };
   };
   const ui = await app({ historyWorks });
@@ -360,7 +397,7 @@ test('country, platform and search filters combine across the whole loaded accou
     search.value=''; search.dispatchEvent(new ui.window.Event('input',{bubbles:true}));
     document.querySelector('[data-tag-action="clear-filters"]').click(); document.querySelector('[data-account-filter="countries"][value="__unknown__"]').click();
     assert.equal(left.querySelectorAll('tbody tr').length,5); assert.ok(left.textContent.includes('品牌64'));
-    await until(() => document.querySelector('#account-works').textContent.includes('暂无历史作品'), 'selected account history is empty');
+    await until(() => document.querySelector('#account-works').textContent.includes('暂无已发布作品'), 'selected account works are empty');
   } finally { await ui.close(); }
 });
 

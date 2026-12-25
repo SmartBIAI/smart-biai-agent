@@ -24,6 +24,7 @@ export function createSocialData(db, { connection, client, interval = 360 * minu
   const saveAccount = db.prepare(`INSERT INTO social_account(scope,id,position,active,data,synced_at) VALUES(?,?,?,1,?,?)
     ON CONFLICT(scope,id) DO UPDATE SET position=excluded.position, active=1, data=excluded.data, synced_at=excluded.synced_at`);
   const listWorks = db.prepare('SELECT data FROM social_work WHERE scope=? AND account_id=? ORDER BY published_at DESC,id DESC LIMIT ? OFFSET ?');
+  const accountWorks = db.prepare('SELECT data FROM social_work WHERE scope=? AND account_id=?');
   const countWorks = db.prepare('SELECT count(*) AS total FROM social_work WHERE scope=? AND account_id=?');
   const saveWork = db.prepare(`INSERT INTO social_work(scope,account_id,id,published_at,data,synced_at) VALUES(?,?,?,?,?,?)
     ON CONFLICT(scope,account_id,id) DO UPDATE SET published_at=excluded.published_at, data=excluded.data, synced_at=excluded.synced_at`);
@@ -139,13 +140,21 @@ export function createSocialData(db, { connection, client, interval = 360 * minu
     return { accounts, sync: status(config) };
   }
 
-  function works(config, id, pageNo, refresh = false) {
+  function prepareWorkRead(config, id, refresh) {
     if (!hasAccount.get(config.workspace, id)) throw Object.assign(new Error('该账号未出现在当前连接的账号目录中，请先同步账号。'), { status: 404 });
     if (refresh) { queueWork(config, id); pumpWorks(); }
+  }
+
+  function works(config, id, pageNo, refresh = false) {
+    prepareWorkRead(config, id, refresh);
     const total = countWorks.get(config.workspace, id).total;
     const list = listWorks.all(config.workspace, id, pageSize, (pageNo - 1) * pageSize).map(row => JSON.parse(row.data));
     return { list, total, hasMore: pageNo * pageSize < total, sync: status(config, id) };
   }
+  function snapshotWorks(config, id, refresh = false) {
+    prepareWorkRead(config, id, refresh);
+    return { synced: accountWorks.all(config.workspace, id).map(row => JSON.parse(row.data)), sync: status(config, id) };
+  }
 
-  return { accounts, works, tick };
+  return { accounts, works, snapshotWorks, tick };
 }
