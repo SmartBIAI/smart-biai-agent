@@ -20,9 +20,10 @@ test('social data adapter reads Facebook profiles and paginated published work m
     }]}}`);
     return new Response(`{"code":0,"data":{"total":52,"list":[{
       "id":"task-one","clientTaskId":"local-one","accountId":9223372036854775805,"videoId":9223372036854775806,"status":30,"title":"历史作品",
-      "videoUrl":"javascript:alert(1)","thumbnailUrl":"https://media.example.com/cover.jpg","publishTime":1795046400000,
+      "videoUrl":"javascript:alert(1)","thumbnailUrl":"https://media.example.com/cover.jpg","socialUrl":"https://www.facebook.com/reel/123","publishTime":1795046400000,
       "aigc":0,"views":9223372036854775806,"likes":0,"comments":null,"fullVideoWatchedRate":0.42,"totalTimeWatched":25100,"averageTimeWatched":12.55
-    },{"id":"different","accountId":3,"status":30},{"id":"failed","accountId":9223372036854775805,"status":40}]}}`);
+    },{"id":"invalid-link","accountId":9223372036854775805,"status":30,"socialUrl":"javascript:alert(1)"},
+      {"id":"different","accountId":3,"status":30},{"id":"failed","accountId":9223372036854775805,"status":40}]}}`);
   });
   const client = socialClient({ key: 'test-key', appId: 'test-app' });
   const { accounts: [account] } = await client.accounts({ platform: 'Facebook' });
@@ -38,10 +39,12 @@ test('social data adapter reads Facebook profiles and paginated published work m
   assert.deepEqual(Object.fromEntries(queries[1].searchParams), { accountId: account.id, status: '30', pageSize: '20', pageNo: '2' });
   assert.equal(works.total, 52);
   assert.equal(works.hasMore, true);
-  assert.equal(works.list.length, 1);
+  assert.equal(works.list.length, 2);
   assert.equal(works.list[0].clientTaskId, 'local-one');
   assert.equal(works.list[0].videoId, '9223372036854775806');
   assert.equal(works.list[0].videoUrl, null);
+  assert.equal(works.list[0].socialUrl, 'https://www.facebook.com/reel/123');
+  assert.equal(works.list[1].socialUrl, null);
   assert.deepEqual(works.list[0].metrics, { likes: 0, views: '9223372036854775806', fullVideoWatchedRate: 0.42, totalTimeWatched: 25100, averageTimeWatched: 12.55 });
 });
 
@@ -53,7 +56,7 @@ test('account works match publication IDs without merging separate posts of the 
     { id: 'draft', status: 'draft', updated: 700 }
   ];
   const synced = [
-    { id: 'remote-1', videoId: 'shared-material', publishTime: 100, title: '平台标题', metrics: { views: 0 } },
+    { id: 'remote-1', videoId: 'shared-material', publishTime: 100, title: '平台标题', socialUrl: 'https://www.tiktok.com/@example/video/1', metrics: { views: 0 } },
     { id: 'remote-2', clientTaskId: 'local-2', videoId: 'shared-material', publishTime: 200 },
     { id: 'other', clientTaskId: 'local-1', videoId: 'shared-material', publishTime: 300 }
   ];
@@ -68,6 +71,7 @@ test('account works match publication IDs without merging separate posts of the 
   assert.equal(all.list[3].title, '平台标题');
   assert.equal(all.list[3].publishTime, 100);
   assert.equal(all.list[3].videoUrl, publications[0].videoUrl);
+  assert.equal(read('workspace').list[2].socialUrl, synced[0].socialUrl);
   assert.deepEqual(all.list[3].metrics, { views: 0 });
   const repeatedClient = accountWorksPage({ synced: [...synced, { id: 'another', clientTaskId: 'local-2' }], publications, source: 'workspace', pageNo: 1 });
   assert.deepEqual(repeatedClient.list.map(item => item.publicationId), ['local-3','local-1']);

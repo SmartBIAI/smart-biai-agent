@@ -979,12 +979,13 @@ function renderAccountWorks() {
     sync?.syncedAt ? `最近同步 ${accountDate(sync.syncedAt)}` : syncing ? '' : '等待首次同步',
     syncing ? '正在同步' : sync?.error ? `同步失败 · ${sync.error}` : ''
   ].filter(Boolean).join(' · ');
-  const rows = list.map(item => `<article class="account-work-item">
-    <button type="button" class="work-row history-work-row" data-action="work-data" data-id="${esc(workKey(item))}" aria-label="作品详情：${esc(item.title || '未命名作品')}">
-      ${thumbnail(item.thumbnailUrl)}<span class="work-row-content"><strong title="${esc(item.title)}">${esc(item.title || '未命名作品')}</strong><small>${esc(workDate(item))}</small>
-        <span class="work-metrics">${['views','likes','comments','shares'].map(key => `<span title="${workMetrics[key]}">${icon(workMetricIcons[key],16)}<span class="sr-only">${workMetrics[key]}</span><b>${formatMetric(item.metrics?.[key],key)}</b></span>`).join('')}</span></span>
-      ${icon('chevron',17)}</button>
-    ${item.publicationId ? `<a href="#tasks/${encodeURIComponent(item.publicationId)}" class="text-button work-task-link">查看任务详情</a>` : ''}
+  const rows = list.map(item => `<article class="account-work-item work-row history-work-row">
+    ${thumbnail(item.thumbnailUrl)}<span class="work-row-content">
+      <button type="button" class="work-detail-trigger" data-action="work-data" data-id="${esc(workKey(item))}" aria-label="作品详情：${esc(item.title || '未命名作品')}"><strong title="${esc(item.title)}">${esc(item.title || '未命名作品')}</strong></button>
+      <span class="work-row-meta"><small>${esc(workDate(item))}</small>
+        ${item.publicationId ? `<a href="#tasks/${encodeURIComponent(item.publicationId)}" class="text-button work-task-link">查看任务详情</a>` : ''}</span>
+      <span class="work-metrics">${['views','likes','comments','shares'].map(key => `<span title="${workMetrics[key]}">${icon(workMetricIcons[key],16)}<span class="sr-only">${workMetrics[key]}</span><b>${formatMetric(item.metrics?.[key],key)}</b></span>`).join('')}</span>
+    </span>${icon('chevron',17)}
   </article>`).join('');
   const emptyTitles = { all:'暂无已发布作品', workspace:'暂无工作台发布作品', other:'暂无其他来源作品' };
   const emptyState = state.mode === 'live' && source !== 'workspace' && !sync?.syncedAt
@@ -1149,14 +1150,15 @@ function showWorkData(work) {
   const preview = work.videoUrl ? `<video controls playsinline preload="metadata" src="${esc(work.videoUrl)}"${work.thumbnailUrl ? ` poster="${esc(work.thumbnailUrl)}"` : ''} aria-label="视频预览"></video><p class="form-error" data-media-error hidden>浏览器未能加载视频，请检查网络或打开源链接。</p>` : `${thumbnail(work.thumbnailUrl)}<p class="field-note">暂无可播放的视频地址。</p>`;
   const openVideo = work.videoUrl ? `<a class="work-open-video" href="${esc(work.videoUrl)}" rel="noreferrer" target="_blank">打开视频 ${icon('diagonal',16)}</a>` : '';
   const taskLink = work.publicationId ? `<a class="text-button" href="#tasks/${encodeURIComponent(work.publicationId)}" data-work-task>查看任务详情</a>` : '';
+  const platformLink = work.socialUrl ? `<a class="text-button work-platform-link" href="${esc(work.socialUrl)}" rel="noopener noreferrer" target="_blank">${account?.platform ? `在 ${esc(account.platform)} 查看` : '查看平台作品'} ${icon('diagonal',14)}</a>` : '';
   const metrics = (keys, group, symbols = false) => `<dl class="work-stat-group ${group}">${keys.map(key => `<div><dt>${symbols ? icon(workMetricIcons[key], 17) : ''}${key === 'views' ? '播放量' : workMetrics[key]}</dt><dd>${formatMetric(work.metrics?.[key], key)}</dd></div>`).join('')}</dl>`;
   openAccountData('work', '作品详情', `<div class="work-detail-layout"><div class="work-preview">${preview}</div><div class="work-detail-content">
-    <h4 class="work-detail-title">${esc(work.title || '未命名作品')}</h4><div class="work-detail-meta">${account ? `<span>${platformIcon(account.platform)} ${esc(account.name)}</span>` : ''}<span>${esc(workDate(work))}${work.ai === true ? ' · AI 生成' : ''}</span>${taskLink}${openVideo}</div>
+    <h4 class="work-detail-title">${esc(work.title || '未命名作品')}</h4><div class="work-detail-meta">${account ? `<span>${platformIcon(account.platform)} ${esc(account.name)}</span>` : ''}<span>${esc(workDate(work))}${work.ai === true ? ' · AI 生成' : ''}</span>${platformLink}${taskLink}${openVideo}</div>
     ${work.description ? `<p class="work-description">${esc(work.description)}</p>` : ''}
     ${metrics(['views', 'fullVideoWatchedRate', 'averageTimeWatched'], 'work-stat-primary')}
     <section><h4>互动数据</h4>${metrics(['likes','comments','shares','favorites'], 'work-stat-engagement', true)}</section>
     <section><h4>流量与转化</h4>${metrics(['reach','profileViews','newFollowers','websiteClicks','appDownloadClicks','totalTimeWatched'], 'work-stat-traffic')}</section>
-    <p class="field-note">${state.mode === 'mock' ? '示例数据' : 'Smart BIAI 最近一次可用统计'} · — 表示暂无数据</p></div></div>`, openVideo);
+    </div></div><p class="work-stat-note">${state.mode === 'mock' ? '示例数据' : 'Smart BIAI 最近一次可用统计'} · — 表示暂无数据</p>`, openVideo);
 }
 
 function empty(title, detail, symbol = 'search') {

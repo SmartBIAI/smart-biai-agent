@@ -40,7 +40,7 @@ function publishedWork(item) {
     id: item.id, accountId: String(item.accountId), videoId: item.videoId == null ? null : String(item.videoId),
     clientTaskId: typeof item.clientTaskId === 'string' && item.clientTaskId ? item.clientTaskId : null,
     title: clean(item.title, 300), description: clean(item.description, 5000),
-    videoUrl: mediaUrl(item.videoUrl), thumbnailUrl: mediaUrl(item.thumbnailUrl),
+    videoUrl: mediaUrl(item.videoUrl), thumbnailUrl: mediaUrl(item.thumbnailUrl), socialUrl: mediaUrl(item.socialUrl),
     publishTime: timestamp(item.publishTime), createTime: timestamp(item.createTime),
     ai: item.aigc === 1 ? true : item.aigc === 0 ? false : null, metrics
   };

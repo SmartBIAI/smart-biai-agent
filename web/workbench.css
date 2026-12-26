@@ -126,10 +126,14 @@
 .account-work-controls { display: flex; align-items: center; gap: 9px; min-width: 0; padding-block: 4px; }
 .account-work-controls select { width: auto; max-width: 100%; min-height: 30px; padding: 4px 6px; font-size: 12px; }
 .workbench-ui .account-work-status { color: var(--muted); white-space: normal; }
-.account-work-item { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 0 10px; border-bottom: 1px solid var(--line); }
-.workbench-ui .history-work-row { width: 100%; text-align: left; border: 0; background: transparent; gap: 11px; color: var(--ink); }
+.workbench-ui .history-work-row { position: relative; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); gap: 11px; color: var(--ink); }
 .workbench-ui .history-work-row:hover { background: #f8f7ff; }
-.work-task-link { padding: 7px 4px; font-size: 12px; }
+.work-detail-trigger { display: block; width: 100%; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; }
+.work-detail-trigger::after { content: ''; position: absolute; inset: 0; }
+.work-detail-trigger:focus-visible::after { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 8px; }
+.work-row-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 9px; margin: 3px 0; color: var(--muted); font-size: 12px; }
+.work-row-meta small { margin: 0; font-size: inherit; }
+.work-task-link { position: relative; z-index: 1; padding-block: 3px; font-size: inherit; }
 .history-work-row .thumbnail { width: clamp(76px, 8.25vw, 142px); height: auto; aspect-ratio: 1.65; border-radius: 9px; }
 .history-work-row .work-row-content { min-width: 0; flex: 1; }
 .history-work-row .work-row-content strong { font-size: 14px; line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; overflow-wrap: anywhere; }
@@ -191,6 +195,7 @@
 .work-stat-engagement { grid-template-columns: repeat(4, minmax(0, 1fr)); text-align: center; }
 .work-detail-content > section > h4 { margin-block: 6px 7px; font-size: 17px; }
 .work-detail-content > section + section { border-top: 1px solid var(--line); padding-top: 5px; }
+.work-stat-note { margin: 0; padding-top: 9px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
 
 @media (min-width: 1400px) {
   .workbench-ui .shell:not(.sidebar-collapsed) { grid-template-columns: 245px minmax(0, 1fr); }
@@ -305,8 +310,6 @@
   .account-profile-action { padding-inline: 6px; font-size: 11px; }
   .account-profile-action svg { width: 12px; }
   .account-work-controls { width: 100%; justify-content: space-between; }
-  .account-work-item { grid-template-columns: minmax(0,1fr); }
-  .work-task-link { justify-self: end; min-height: 36px; padding: 2px 10px 8px; }
   .history-work-row .thumbnail { width: clamp(82px, 27vw, 151px); }
   .account-data-dialog[data-kind=profile] { position: fixed; inset: auto 0 0; margin: 0; width: 100%; max-width: none; max-height: 85dvh; border-radius: 20px 20px 0 0; padding: 15px 16px calc(15px + env(safe-area-inset-bottom)); overscroll-behavior: contain; }
   .account-data-dialog[data-kind=profile]::before { content: ''; width: 40px; height: 4px; border-radius: 4px; margin: -4px auto 2px; background: #d9dce7; }
@@ -320,6 +323,7 @@
   .profile-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); border-bottom: 1px solid var(--line); }
   .audience-grid { grid-template-columns: 1fr; }
   .account-data-dialog[data-kind=work] { position: fixed; inset: 0; width: 100%; height: 100dvh; max-height: none; max-width: none; padding: 0 14px calc(17px + env(safe-area-inset-bottom)); margin: 0; border-radius: 0; align-content: start; }
+  .account-data-dialog[data-kind=work][open] { grid-template-rows: auto minmax(min-content, 1fr) auto; }
   [data-kind=work] .account-dialog-header { position: sticky; z-index: 1; top: 0; min-height: 53px; margin-inline: -14px; padding-inline: 10px; border-bottom: 1px solid var(--line); background: white; display: grid; grid-template-columns: minmax(72px,1fr) auto minmax(72px,1fr); }
   [data-kind=work] .account-dialog-header h2 { grid-area: 1 / 2; }
   [data-kind=work] .account-dialog-header form { grid-area: 1 / 1; }

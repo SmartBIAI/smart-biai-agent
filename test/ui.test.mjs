@@ -278,7 +278,11 @@ test('account and work lists independently add 20 rows on scroll and reset works
 
 test('account work sources share details and can reorder works while retaining the workspace task link', async () => {
   const publication = { id: 'local-work', accountId: '101', title: '工作台作品', status: 'completed', updated: 1, zone: 'UTC' };
-  const ui = await app({ initialPublications: [publication] });
+  const socialUrl = 'https://www.tiktok.com/@example/video/123';
+  const ui = await app({ initialPublications: [publication], historyWorks: (...args) => {
+    const page = mockAccountWorks(...args);
+    return { ...page, list: page.list.map(work => work.source === 'other' ? { ...work, socialUrl } : work) };
+  } });
   const { document } = ui;
   try {
     ui.window.location.hash = '#accounts';
@@ -289,23 +293,32 @@ test('account work sources share details and can reorder works while retaining t
     assert.equal(buttons()[0].getAttribute('aria-pressed'), 'true');
     ui.change(document.querySelector('#account-work-order'), 'oldest');
     await until(() => rows()[0]?.textContent.includes(publication.title), 'oldest includes the local work first');
-    assert.equal(document.querySelector('.work-task-link').getAttribute('href'), '#tasks/local-work');
-    rows()[0].click();
+    const taskLink = rows()[0].querySelector('.work-row-meta small + .work-task-link');
+    assert.equal(taskLink.getAttribute('href'), '#tasks/local-work');
+    rows()[0].querySelector('[data-action="work-data"]').click();
     const dialog = document.querySelector('#account-data-dialog');
     assert.ok(dialog.open);
     assert.equal(dialog.querySelector('[data-work-task]').getAttribute('href'), '#tasks/local-work');
-    assert.doesNotMatch(dialog.textContent, /在 TikTok 查看/);
+    assert.equal(dialog.querySelector('.work-platform-link'), null);
+    assert.match(dialog.lastElementChild.textContent, /— 表示暂无数据/);
     dialog.close();
     buttons()[2].click();
     await until(() => rows().length === 2, 'other source only');
     assert.equal(document.querySelector('.work-task-link'), null);
-    rows()[0].click();
+    rows()[0].querySelector('[data-action="work-data"]').click();
     assert.ok(dialog.open);
     assert.equal(dialog.querySelector('[data-work-task]'), null);
+    const platformLink = dialog.querySelector('.work-platform-link');
+    assert.equal(platformLink.href, socialUrl);
+    assert.equal(platformLink.target, '_blank');
+    assert.ok(platformLink.relList.contains('noopener'));
     dialog.close();
     buttons()[1].click();
     await until(() => rows().length === 1 && rows()[0].textContent.includes(publication.title), 'workspace source only');
     assert.equal(document.querySelector('#account-work-order').value, 'oldest');
+    rows()[0].querySelector('.work-task-link').click();
+    await until(() => ui.window.location.hash === '#tasks/local-work', 'task details opened from work row');
+    assert.equal(dialog.open, false);
   } finally { await ui.close(); }
 });
 
