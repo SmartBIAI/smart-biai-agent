@@ -3,6 +3,62 @@ import { test } from 'node:test';
 import { setImmediate as ready } from 'node:timers/promises';
 import { JSDOM } from 'jsdom';
 import { createRecordingControls } from '../web/recording.js';
+import { recordingLayouts } from '../recording-media.mjs';
+
+test('multiple project sources can be submitted, previewed, replaced and reordered in the recording editor', async t => {
+  const {window}=new JSDOM('<article></article>');
+  t.after(()=>window.close());
+  const {document}=window;
+  window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+  window.HTMLDialogElement.prototype.close=function(){this.open=false;this.dispatchEvent(new window.Event('close'));};
+  window.HTMLMediaElement.prototype.pause=()=>{};
+  window.HTMLMediaElement.prototype.play=async()=>{};
+  window.HTMLElement.prototype.scrollIntoView=()=>{};
+  const sources=[{id:'first',name:'main.mp4',duration:21},{id:'second',name:'detail.mov',duration:9}];
+  const scenes=[{sourceId:'second',label:'细节',start:2,end:7}];
+  const shots=[{sourceId:'first',start:10,end:15,text:'第一段旁白'},{sourceId:'second',start:1,end:4,text:'第二段旁白'}];
+  const clip={purpose:'clip',title:'商品展示',status:'draft',editable:true,draftRevision:1,draftReady:true};
+  const batch={id:'batch',fileName:'main.mp4',sourceDuration:21,sources,scenes,stage:'ready',clips:[clip]};
+  const requests=[];
+  const controls=createRecordingControls({document,appPath:'/agent/',escape:String,formatDate:String,upload(){},
+    request:async(route,body)=>{
+      requests.push({route,body});
+      if(route==='projects/project/recordings')return [];
+      if(route==='recordings'||route.endsWith('/draft'))return batch;
+      if(route.endsWith('/edit'))return {revision:1,title:'商品展示',layout:'16:9',format:'16:9',sourceDuration:21,scenes,sources,shots,layouts:recordingLayouts};
+      return {};
+    }});
+  const host=document.querySelector('article');
+  await controls.mount(host,{id:'project',name:'商品',recordings:sources},'mock');
+  controls.newSource();
+  let form=document.querySelector('dialog[open] form');
+  form.elements.projectFile.value='first';
+  form.querySelector('[name=extraProjectFile][value=second]').checked=true;
+  form.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
+  await ready();
+  assert.deepEqual(requests.find(item=>item.route==='recordings').body.fileIds,['first','second']);
+  host.querySelector('[data-edit-recording]').click();
+  await ready();
+  const editor=document.querySelector('.recording-editor');
+  form=editor.querySelector('form');
+  assert.match(form.querySelector('[data-shot-navigation]').textContent,/main\.mp4.*00:10\.000–00:15\.000.*detail\.mov/s);
+  const select=form.querySelector('[data-shot-source]');
+  select.value='second';
+  select.dispatchEvent(new window.Event('change',{bubbles:true}));
+  const firstRow=form.querySelector('[data-shot]');
+  assert.equal(firstRow.querySelector('[data-start]').value,'');
+  assert.match(editor.querySelector('video').getAttribute('src'),/file=second$/);
+  firstRow.querySelector('[data-scene]').value='0';
+  firstRow.querySelector('[data-scene]').dispatchEvent(new window.Event('change',{bubbles:true}));
+  const drag=new window.Event('dragstart',{bubbles:true,cancelable:true});
+  Object.defineProperty(drag,'dataTransfer',{value:{setData(){}}});
+  form.querySelector('[data-select-shot="0"]').dispatchEvent(drag);
+  form.querySelector('[data-select-shot="1"]').dispatchEvent(new window.Event('drop',{bubbles:true,cancelable:true}));
+  form.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
+  await ready();
+  assert.deepEqual(requests.find(item=>item.route.endsWith('/draft')).body.shots,
+    [shots[1],{sourceId:'second',start:2,end:7,text:'第一段旁白'}]);
+});
 
 test('the recording editor previews the original and submits explicit cuts and narration for one output', async t => {
   const { window } = new JSDOM('');
@@ -125,7 +181,7 @@ test('the mounted recording workspace exposes source steps, versioned previews, 
   assert.match(form.textContent, /商品实拍、软件录屏、服务演示或游戏实机/);
   assert.equal(form.querySelector('[type="submit"]').textContent, '分析源视频');
   assert.equal(form.elements.projectFile.value,'source');
-  assert.equal(form.querySelector('[data-recording-upload]').hidden,true);
+  assert.ok(form.elements.recording.multiple);
   form.querySelector('[data-source-close]').click();
   assert.equal(requests.length,1);
 

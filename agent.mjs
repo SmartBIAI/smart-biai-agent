@@ -12,7 +12,7 @@ export const agentTools = [
   { name: 'prepare_automation', description: 'create 更新当前对话的自动化规则草稿，逐轮合并字段。固定提示词沿用原流程；contentMode=dynamic 关联已保存项目，每次执行由 AI 创作新提示词。推广计划使用 prepare_campaign 而非此工具。edit 为修改已有规则，enable/pause/run 为确认入口，review 为已排期任务的审核入口。仅准备卡片。', arguments: { action: 'create|edit|enable|pause|run|review', ruleId: 'string?', runId: 'string?', newDraft: 'boolean?', changes: '{name?,contentMode?:fixed|dynamic,projectId?,creativeBrief?,language?,zone?,startsAt?:YYYY-MM-DDTHH:mm,frequency?:once|daily|weekly,publishAt?:HH:mm,policy?:review|auto,accountId?,title?,description?,maxCredits?:integer,video?:{model?,prompt?,ratio?,resolution?,duration?,audio?}}?' } },
   { name: 'list_projects', description: '查询项目；指定项目 ID 可看产品资料、参考素材、源视频、资料来源 ID、缺项及原文依据。', arguments: { projectId: 'string?', keyword: 'string?' } },
   { name: 'list_recordings', description: '按已有项目 ID 查询素材成片批次、原片分析和审核状态，用于继续处理或复用原片。', arguments: { projectId: 'string' } },
-  { name: 'prepare_recording', description: '使用对话中的 MP4/MOV 附件或已有制作批次的源视频，准备素材成片分析草稿。源视频可以是商品实拍、软件录屏、服务演示或游戏实机。可逐轮补充项目、用途及旁白语言。用户确认后才开始分析，制作和发布另行确认。', arguments: { projectId: 'string?', fileId: 'string?', sourceBatchId: 'string?', goals: 'string? 每行一个用途', language: 'auto|zh-CN|en?', newDraft: 'boolean?' } },
+  { name: 'prepare_recording', description: '使用对话中的 MP4/MOV 附件或已有制作批次的源视频，准备素材成片分析草稿。多段原片可用 fileIds 指定，第一段为主原片，一次推荐一条合辑。源视频可以是商品实拍、软件录屏、服务演示或游戏实机。可逐轮补充项目、用途及旁白语言。用户确认后才开始分析，制作和发布另行确认。', arguments: { projectId: 'string?', fileId: 'string?', fileIds: 'string[]? 1 至 5 段原片', sourceBatchId: 'string?', goals: 'string?', language: 'auto|zh-CN|en?', newDraft: 'boolean?' } },
   { name: 'prepare_project', description: '按语义新建或修改项目草稿，逐轮合并资料；只有明确另建时 newDraft=true。attachments 更新参考素材，recordingAttachments 更新源视频，未指定保留原资料。只准备确认卡片。', arguments: { action: 'create|edit', projectId: 'string?', newDraft: 'boolean?', changes: '{name?,facts?,productVersion?,featureStatus?,cta?,sellingPoints?,audience?,brand?,constraints?,fileIds?:string[],recordingFileIds?:string[]}', attachments: 'append|replace|clear?', recordingAttachments: 'append|replace|clear?' } },
   { name: 'prepare_project_intake', description: '整理文档、公开链接或粘贴文字，可创建、补充或重新整理项目。只分析资料，逐项核对来源后由用户选择保存。rework 默认重读已有来源，也可传 sourceIds 选取；append 保留已有来源。', arguments: {action:'create|append|rework',projectId:'string?',name:'string?',industry:'software|commerce|service|game?',newDraft:'boolean?',sourceIds:'string[]?',sources:'[{kind:document,fileId}|{kind:url,url}|{kind:notes,notes}]?'} },
   { name: 'list_campaigns', description: '查询推广计划、用量和执行记录。指定计划 ID 可看到可更新期次。status=recoverable 只查可重新制作的失败记录；其他状态可查看待审核、待调整成片、明确失败或状态待确认等记录。按返回标志判断下一步。', arguments: { campaignId: 'string?', keyword: 'string?', period:'integer?', accountId:'string?', status:'recoverable|awaiting_review|needs_material|scheduled|failed|unknown|expired|completed?',usage:'boolean?' } },
@@ -386,7 +386,12 @@ export async function runConversationAgent(input, dependencies) {
       const latest = chat.findLast(entry => entry.recordingCard?.kind === 'draft')?.recordingCard;
       const previous = latest?.confirmed ? null : latest;
       const attachedVideos = currentFiles.filter(file => file.type === 'video');
-      const verified = args.fileId ? (await files([args.fileId]))[0] : !args.sourceBatchId && attachedVideos.length === 1 ? attachedVideos[0] : null;
+      const ids = args.fileIds ?? (args.fileId ? [args.fileId] : !args.sourceBatchId ? attachedVideos.map(file => file.id) : []);
+      if (!Array.isArray(ids) || ids.length > 5 || ids.some(id => typeof id !== 'string') || new Set(ids).size !== ids.length) {
+        throw failure('请选择 1 至 5 段有效且不重复的源视频。');
+      }
+      const sources = await files(ids);
+      const verified = sources.length > 1 ? sources : sources[0] ?? null;
       const result = await dependencies.recordings(call.tool, args, previous, verified);
       chat.push({ type: 'text', text: result.text, recordingCard: result.card });
       return { ...result.card, requiresConfirmation: result.card.kind === 'draft' && result.card.ready };

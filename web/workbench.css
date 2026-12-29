@@ -680,7 +680,9 @@ body:has(.project-workflow[open]) { overflow:hidden; }
 .recording-shot-navigation { display:flex; flex-wrap:wrap; gap:4px; margin:6px 0; }
 .recording-shot-navigation button { display:grid; gap:3px; text-align:left; flex:0 1 auto; padding:4px 8px; }
 .recording-shot-navigation button[aria-pressed=true] { background:var(--project-tint); border-color:#a9c0e7; color:var(--project-blue); }
-.recording-shot-navigation small { font-size:10px; font-variant-numeric:tabular-nums; }
+.recording-shot-navigation small { max-width:180px; overflow:hidden; text-overflow:ellipsis; font-size:10px; font-variant-numeric:tabular-nums; }
+.recording-shot-navigation button[draggable=true] { cursor:grab; }
+.recording-order { gap:12px; margin-bottom:10px; }
 .recording-review-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(245px,0.8fr); gap:13px; }
 .recording-review-grid .recording-player { margin-top:3px; }
 .recording-review-grid .recording-player video { max-height:56dvh; }

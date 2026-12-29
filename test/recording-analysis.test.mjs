@@ -3,6 +3,18 @@ import { test } from 'node:test';
 import { draftInput, planFromEvidence, recommendRecordingDrafts, validateRecordingPlan } from '../recording-analysis.mjs';
 import { recordingEditPlan } from '../recording-media.mjs';
 
+test('a multi-source recommendation keeps the model order with independent source timecodes', () => {
+  const candidates = [
+    { sourceId:'main', start:2, end:7, source:'speech', text:'Show the package first.' },
+    { sourceId:'detail', start:2, end:5, source:'speech', text:'Show the product in use.' }
+  ];
+  const result = recommendRecordingDrafts(null, [], true, { drafts:[
+    { title:'Product demo', format:'16:9', shots:[{candidate:2,text:'Close-up of the product.'}, {candidate:1,text:'The box is also shown.'}] }
+  ] }, [], candidates);
+  assert.deepEqual(result.drafts[0].shots.map(({sourceId,start,end}) => [sourceId,start,end]), [['detail',2,5],['main',2,7]]);
+  assert.deepEqual(result.steps.map(step => step.sourceId), ['main','detail']);
+});
+
 test('recognized evidence yields editable time ranges and narration without requiring named workbench pages', () => {
   const steps = [
     { start: 2, end: 11, label: '导入电子表格' },

@@ -53,6 +53,9 @@ export function createRecordingControls({ document, request, upload, escape: esc
     return `${appPath}api/recordings/${batch.id}/${clip.purpose}/${type}?mode=${encodeURIComponent(state.mode)}&v=${revision}`;
   }
 
+  const sourceUrl = (batchId, mode, fileId) => `${appPath}api/recordings/${batchId}/source?mode=${encodeURIComponent(mode)}${fileId ? '&file=' + encodeURIComponent(fileId) : ''}`;
+  const sourceOptions = (files, selected) => files.map(item => `<option value="${esc(item.id)}"${item.id === selected ? ' selected' : ''}>${esc(item.name)}</option>`).join('');
+
   function downloads(batch, clip, revision, available = []) {
     return [['video', 'MP4'], ...[['cover', '封面'], ['subtitles', 'SRT 字幕'], ['copy', '发布文案']].filter(([type]) => available.includes(type)), ['report', '审核记录']]
       .map(([type, label]) => `<a class="button quiet" href="${esc(mediaUrl(batch, clip, type, revision) + '&download=1')}">下载 ${label}</a>`).join('');
@@ -64,7 +67,7 @@ export function createRecordingControls({ document, request, upload, escape: esc
     const board = surface !== dialog;
     const active = activeBatch();
     const select = surface.querySelector('[data-recording-select]');
-    const options = state.batches.map(batch => `<option value="${esc(batch.id)}">${esc(batch.fileName)} · ${esc(formatDate(batch.created))}</option>`).join('');
+    const options = state.batches.map(batch => `<option value="${esc(batch.id)}">${esc(batch.fileName)}${batch.sources?.length > 1 ? ` 等 ${batch.sources.length} 段` : ''} · ${esc(formatDate(batch.created))}</option>`).join('');
     if (select.innerHTML !== options) select.innerHTML = options;
     select.hidden = state.batches.length === 0;
     if (active) select.value = active.id;
@@ -109,7 +112,7 @@ export function createRecordingControls({ document, request, upload, escape: esc
       if (tab) renderSource(surface, active);
     }
     if (!content.hidden) {
-      const markup = !active ? '<p class="empty-note recording-empty">还没有制作记录。选用项目里的源视频，或上传一段新视频开始制作。</p>'
+      const markup = !active ? '<p class="empty-note recording-empty">还没有制作记录。选用项目里的源视频，或上传新视频开始制作。</p>'
         : `${board ? visibleCount : summary}${cards}${visibleDrafts ? summary + visibleDrafts : ''}${!clips.length && state.filter ? '<p class="empty-note recording-empty">当前批次没有符合此状态的成片。</p>' : ''}${footer}`;
       if (state.clipMarkup !== markup) {
         content.innerHTML = markup;
@@ -177,10 +180,17 @@ export function createRecordingControls({ document, request, upload, escape: esc
 
   function renderSource(surface, batch) {
     const panel = surface.querySelector('[data-recording-source]');
-    const markup = batch ? `<h3>原片与分析</h3><p>${esc(batch.fileName)}${Number.isFinite(batch.sourceDuration) ? ` · ${timecode(batch.sourceDuration)}` : ''}</p>
-      <div class="recording-source-player"><video controls playsinline preload="none" aria-label="原片" src="${esc(`${appPath}api/recordings/${batch.id}/source?mode=${encodeURIComponent(state.mode)}`)}"></video></div>
-      <div class="detail-actions"><a class="button quiet" href="${esc(`${appPath}api/recordings/${batch.id}/source?mode=${encodeURIComponent(state.mode)}&download=1`)}">下载原片</a></div>
-      ${batch.scenes?.length ? `<h4>识别步骤</h4><ol class="recording-source-scenes">${batch.scenes.map((scene, index) => `<li><button type="button" class="text-button" data-source-scene="${index}">${timecode(scene.start)}–${timecode(scene.end)}</button><span>${esc(scene.label)}</span></li>`).join('')}</ol>` : ''}`
+    const files = batch?.sources ?? [];
+    const multi = files.length > 1;
+    const selected = files.find(item => item.id === state.sourceId) ?? files[0];
+    const url = batch && sourceUrl(batch.id, state.mode, multi ? selected.id : null);
+    const scenes = batch?.scenes?.map((scene, index) => ({ ...scene, index })).filter(scene => !multi || scene.sourceId === selected.id) ?? [];
+    const markup = batch ? `<h3>原片与分析</h3>
+      ${multi ? `<label>查看源视频<select data-source-file-view>${sourceOptions(files, selected.id)}</select></label>` : ''}
+      <p>${esc(selected?.name ?? batch.fileName)}${Number.isFinite(selected?.duration ?? batch.sourceDuration) ? ` · ${timecode(selected?.duration ?? batch.sourceDuration)}` : ''}</p>
+      <div class="recording-source-player"><video controls playsinline preload="none" aria-label="原片" src="${esc(url)}"></video></div>
+      <div class="detail-actions"><a class="button quiet" href="${esc(url + '&download=1')}">下载原片</a></div>
+      ${scenes.length ? `<h4>识别步骤</h4><ol class="recording-source-scenes">${scenes.map(scene => `<li><button type="button" class="text-button" data-source-scene="${scene.index}">${timecode(scene.start)}–${timecode(scene.end)}</button><span>${esc(scene.label)}</span></li>`).join('')}</ol>` : ''}`
       : '<p class="empty-note recording-empty">选择制作批次后查看原片。</p>';
     if (state.sourceMarkup !== markup) {
       pauseMedia(panel);
@@ -203,13 +213,16 @@ export function createRecordingControls({ document, request, upload, escape: esc
 
   const sharedStatus = `<p class="form-error" data-recording-error role="alert" hidden></p><p class="field-note" role="status" data-recording-progress></p><p class="field-note" data-recording-evidence></p>`;
   const player = `<div class="recording-player" data-recording-player hidden><h3></h3><video playsinline controls preload="metadata"></video></div>`;
-  const sourceVideoSummary = '上传一段商品实拍、软件录屏、服务演示或游戏实机视频，按用途准备短片。';
+  const sourceVideoSummary = '选择商品实拍、软件录屏、服务演示或游戏实机视频，按用途准备短片。';
   function sourceFields(project, batch) {
     const files = [...(project.recordings ?? [])];
-    if (batch?.sourceFileId && !files.some(file => file.id === batch.sourceFileId)) files.push({id: batch.sourceFileId, name: batch.fileName});
-    return `${files.length ? `<label>项目源视频<select name="projectFile"><option value="">上传新视频</option>${files.map(file => `<option value="${esc(file.id)}" ${batch?.sourceFileId === file.id ? 'selected' : ''}>${esc(file.name)}</option>`).join('')}</select></label>` : ''}
-      <label data-recording-upload ${batch?.sourceFileId ? 'hidden' : ''}>上传源视频<input ${files.length ? '' : 'required'} type="file" name="recording" accept="video/mp4,video/quicktime,.mp4,.mov"><small class="field-note">支持 15 秒至 6 分钟、100 MB 以内的 MP4 或 MOV。</small></label>
-      <label>成片用途（可选，每行一个）<textarea name="goals" rows="2" maxlength="600" placeholder="例如：展示产品的一个卖点&#10;讲清完整使用步骤，或剪出一段实机高光"></textarea></label>
+    const previous = batch?.sources ?? (batch?.sourceFileId ? [{id:batch.sourceFileId,name:batch.fileName}] : []);
+    for (const source of previous) if (!files.some(file => file.id === source.id)) files.push(source);
+    return `${files.length ? `<label>主原片<select name="projectFile"><option value="">从本地上传</option>${sourceOptions(files, previous[0]?.id)}</select></label>
+      <details class="recording-optional"${previous.length > 1 ? ' open' : ''}><summary>从项目中补充源视频</summary>
+        ${files.map(file => `<label class="recording-choice"><input type="checkbox" name="extraProjectFile" value="${esc(file.id)}"${previous.slice(1).some(item => item.id === file.id) ? ' checked' : ''}>${esc(file.name)}</label>`).join('')}</details>` : ''}
+      <label data-recording-upload>上传源视频<input type="file" name="recording" multiple accept="video/mp4,video/quicktime,.mp4,.mov"><small class="field-note">可合用最多 5 段 MP4 或 MOV，每段最多 100 MB、总时长最多 6 分钟。单段原片至少 15 秒，多段时每段至少 1 秒。</small></label>
+      <label>成片用途（可选）<textarea name="goals" rows="2" maxlength="600" placeholder="例如：用产品全貌、操作过程和效果特写制作一条产品介绍"></textarea><small class="field-note">多段原片推荐一条合辑。单段原片可每行填写一个用途。</small></label>
       <label>旁白语言<select name="language">${[['auto','跟随原片'],['zh-CN','简体中文'],['en','英语']].map(([key, label]) => `<option value="${key}" ${key === batch?.language ? 'selected' : ''}>${label}</option>`).join('')}</select></label>`;
   }
 
@@ -299,27 +312,31 @@ export function createRecordingControls({ document, request, upload, escape: esc
     if (busy || !state) return;
     const form = event.target;
     const surface = event.currentTarget;
-    const file = form.elements.recording.files[0];
-    const projectFile=form.elements.projectFile?.value;
-    if (!projectFile&&!file) {error('请选择已有源视频或上传一段新视频。', surface);return;}
-    if (!projectFile&&file.size > 100 * 1024 * 1024) { error(`源视频为 ${(file.size / 1024 / 1024).toFixed(1)} MB，请压缩到 100 MB 以内后重新选择。`, surface); return; }
+    const files = [...form.elements.recording.files];
+    const primary = form.elements.projectFile?.value;
+    const additional = [...form.querySelectorAll('[name=extraProjectFile]:checked')].map(input => input.value).filter(id => id !== primary);
+    const count = Number(Boolean(primary)) + additional.length + files.length;
+    if (count < 1 || count > 5) { error('请选择 1 至 5 段源视频。', surface); return; }
+    if (files.some(file => !file.size || file.size > 100 * 1024 * 1024)) { error('每段源视频须为 100 MB 以内的有效文件。', surface); return; }
     const current = state;
     busy = true;
     error('', surface);
     form.elements.recording.disabled = true;
     const submit = form.querySelector('[type="submit"]');
     submit.disabled = true;
-    submit.textContent = projectFile?'正在提交…':'正在上传…';
+    submit.textContent = files.length ? '正在上传…' : '正在提交…';
     try {
-      const fileId = projectFile || (await upload(file)).id;
-      const batch = await request('recordings', { id: crypto.randomUUID(), projectId: current.project.id, fileId, goals: form.elements.goals.value, language: form.elements.language.value }, current.mode);
-      if (current === state && dialog.open) {
+      const uploaded = [];
+      for (const file of files) uploaded.push((await upload(file)).id);
+      const ids = primary ? [primary, ...additional, ...uploaded] : [...uploaded.slice(0, 1), ...additional, ...uploaded.slice(1)];
+      const batch = await request('recordings', { id: crypto.randomUUID(), projectId: current.project.id,
+        ...(ids.length === 1 ? {fileId:ids[0]} : {fileIds:ids}), goals: form.elements.goals.value, language: form.elements.language.value }, current.mode);
+      if (visible(current)) {
         remember(current, batch);
         current.selected = batch.id;
         current.tab = 'clips';
         resetBatchOptions(current);
         form.reset();
-        toggleUpload(form);
         if (surface === sourceDialog) sourceDialog.close();
       }
     } catch (failure) { if (visible(current)) error(failure.message, surface); }
@@ -332,15 +349,12 @@ export function createRecordingControls({ document, request, upload, escape: esc
     }
   }
 
-  function toggleUpload(form) {
-    form.querySelector('[data-recording-upload]').hidden = Boolean(form.elements.projectFile?.value);
-  }
-
   function resetBatchOptions(current) {
     current.filter = '';
+    current.sourceId = null;
+    current.sourceStop = null;
     current.choices.clear();
     current.clipMarkup = undefined;
-    current.sourceStop = null;
     const select = current.surface.querySelector('[data-recording-filter] select');
     if (select) select.value = '';
     pauseMedia(current.surface);
@@ -348,9 +362,6 @@ export function createRecordingControls({ document, request, upload, escape: esc
 
   for (const surface of [dialog, sourceDialog]) {
     surface.addEventListener('submit', submitSource);
-    surface.addEventListener('change', event => {
-      if (event.target.matches('[name="projectFile"]')) toggleUpload(event.target.form);
-    });
     surface.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
   }
   sourceDialog.addEventListener('click', event => {
@@ -448,10 +459,17 @@ export function createRecordingControls({ document, request, upload, escape: esc
     finally { button.disabled = false; }
   }
 
+  function sceneOptions(plan, fileId) {
+    return '<option value="">选择一个来源片段</option>' + plan.scenes.map((scene, index) =>
+      !fileId || scene.sourceId === fileId ? `<option value="${index}">${esc(scene.label)} · ${timecode(scene.start)}–${timecode(scene.end)}</option>` : '').join('');
+  }
+
   function shotFields(shot, index, plan) {
-    const options = plan.scenes.map((scene, i) => `<option value="${i}">${esc(scene.label)} · ${timecode(scene.start)}–${timecode(scene.end)}</option>`).join('');
+    const multi = plan.sources?.length > 1;
+    const sourceId = multi ? shot.sourceId || plan.sources[0].id : null;
     return `<fieldset class="recording-shot" data-shot><legend>片段 ${index + 1}</legend>
-      ${options ? `<label>从识别步骤中选段<select data-scene><option value="">选择一个来源片段</option>${options}</select></label>` : ''}
+      ${multi ? `<label>来源文件<select data-shot-source>${sourceOptions(plan.sources, sourceId)}</select></label>` : ''}
+      ${plan.scenes.length ? `<label>从识别步骤中选段<select data-scene>${sceneOptions(plan, sourceId)}</select></label>` : ''}
       <div class="recording-time-fields"><label>开始时间<input data-start required value="${shot.start == null ? '' : timecode(shot.start)}" maxlength="12"></label><label>结束时间<input data-end required value="${shot.end == null ? '' : timecode(shot.end)}" maxlength="12"></label></div>
       <div class="detail-actions"><button type="button" class="button quiet" data-play-shot>播放这一段</button><button type="button" class="text-button" data-use-position="start">设为开始</button><button type="button" class="text-button" data-use-position="end">设为结束</button></div>
       <label>旁白<textarea data-narration rows="2" maxlength="80" required>${esc(shot.text)}</textarea></label>
@@ -472,18 +490,24 @@ export function createRecordingControls({ document, request, upload, escape: esc
     });
     const add = form.querySelector('[data-add-shot]');
     if (add) add.disabled = shots.length >= 8;
+    for (const button of form.querySelectorAll('[data-move-shot]')) {
+      button.disabled = Number(button.dataset.moveShot) < 0 ? active === 0 : active === shots.length - 1;
+    }
     const nav = form.querySelector('[data-shot-navigation]');
     nav.innerHTML = shots.map((row, number) => {
       const start = row.querySelector('[data-start]').value;
       const end = row.querySelector('[data-end]').value;
-      return `<button class="button quiet" type="button" data-select-shot="${number}" aria-pressed="${number === active}">片段 ${number + 1}${start && end ? `<small>${esc(start)}–${esc(end)}</small>` : ''}</button>`;
+      const file = row.querySelector('[data-shot-source]')?.selectedOptions[0]?.textContent;
+      return `<button class="button quiet" type="button" data-select-shot="${number}" draggable="${Boolean(editing.plan.layouts && shots.length > 1)}" aria-pressed="${number === active}">片段 ${number + 1}
+        ${file ? `<small title="${esc(file)}">${esc(file)}</small>` : ''}${start && end ? `<small>${esc(start)}–${esc(end)}</small>` : ''}</button>`;
     }).join('');
   }
 
   function settlePosition(video, seconds, record) {
     if (!video.readyState) {
+      const source = video.getAttribute('src');
       video.addEventListener('loadedmetadata', () => {
-        if (editing === record) settlePosition(video, seconds, record);
+        if (editing === record && video.getAttribute('src') === source) settlePosition(video, seconds, record);
       }, {once: true});
       return;
     }
@@ -491,6 +515,58 @@ export function createRecordingControls({ document, request, upload, escape: esc
     record.playback = null;
     video.currentTime = seconds;
   }
+
+  function selectEditorSource(record, fileId) {
+    if (!(record.plan.sources?.length > 1) || !fileId) return;
+    const file = record.plan.sources.find(item => item.id === fileId);
+    if (!file || record.sourceId === fileId) return;
+    const video = editor.querySelector('video');
+    const url = sourceUrl(record.batch.id, record.current.mode, fileId);
+    video.pause();
+    record.sourceId = fileId;
+    record.sourceDuration = file.duration;
+    record.playback = null;
+    record.focused = null;
+    showFocus(null);
+    video.src = url;
+    editor.querySelector('[data-source-error]').hidden = true;
+    editor.querySelector('[data-source-range]').max = file.duration;
+    editor.querySelector('[data-source-range]').value = 0;
+    editor.querySelector('[data-source-clock]').textContent = `00:00.000 / ${timecode(file.duration)}`;
+    editor.querySelector('[data-source-name]').textContent = file.name;
+    editor.querySelector('[data-editor-download]').href = url + '&download=1';
+  }
+
+  function moveShot(form, from, to) {
+    const list = form.querySelector('[data-shot-list]');
+    const rows = [...list.children];
+    if (from === to || !rows[from] || !rows[to]) return;
+    list.insertBefore(rows[from], from < to ? rows[to].nextSibling : rows[to]);
+    updateShotControls(form, to);
+    form.querySelector(`[data-select-shot="${to}"]`).click();
+  }
+
+  editor.addEventListener('dragstart', event => {
+    const button = event.target.closest('[data-select-shot][draggable=true]');
+    if (!button || !editing?.plan || !event.dataTransfer) return;
+    editing.dragShot = Number(button.dataset.selectShot);
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', String(editing.dragShot));
+  });
+  editor.addEventListener('dragover', event => {
+    if (editing?.dragShot == null || !event.target.closest('[data-select-shot]')) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+  });
+  editor.addEventListener('drop', event => {
+    const button = event.target.closest('[data-select-shot]');
+    if (!button || editing?.dragShot == null) return;
+    event.preventDefault();
+    const from = editing.dragShot;
+    editing.dragShot = null;
+    moveShot(button.form, from, Number(button.dataset.selectShot));
+  });
+  editor.addEventListener('dragend', () => { if (editing) editing.dragShot = null; });
 
   function readFocus(row) {
     if (!row.querySelector('[data-focus-enabled]')?.checked) return null;
@@ -539,12 +615,16 @@ export function createRecordingControls({ document, request, upload, escape: esc
         record.voices = Array.isArray(catalog.voices) ? catalog.voices : [];
         record.recommendations = plan.recommendations;
       }
-      const source = `${appPath}api/recordings/${batch.id}/source?mode=${encodeURIComponent(current.mode)}`;
+      const multi = plan.sources?.length > 1;
+      const first = plan.sources?.find(item => item.id === plan.shots[0]?.sourceId) ?? plan.sources?.[0];
+      const source = sourceUrl(batch.id, current.mode, multi ? first.id : null);
+      record.sourceId = multi ? first.id : null;
+      record.sourceDuration = first?.duration ?? plan.sourceDuration;
       content.innerHTML = `<div class="recording-editor-grid"><div class="recording-source">
-        <div class="detail-title"><h3>原片与时间码</h3><output data-source-clock>00:00.000 / ${timecode(plan.sourceDuration)}</output></div><div class="recording-source-image"><video controls playsinline preload="metadata" src="${esc(source)}" aria-label="原片预览"></video><span data-focus-marker hidden aria-hidden="true"></span></div>
-        <label class="recording-scrub">在原片中定位<input type="range" data-source-range min="0" max="${plan.sourceDuration}" value="0" step="0.001"></label>
-        ${plan.scenes.length ? `<details class="recording-step-list"><summary>查看识别到的步骤</summary><ol class="recording-source-scenes">${plan.scenes.map((scene, index) => `<li><button type="button" class="text-button" data-editor-scene="${index}">${timecode(scene.start)}–${timecode(scene.end)}</button><span>${esc(scene.label)}</span></li>`).join('')}</ol></details>` : ''}
-        <p class="field-note">${esc(batch.fileName)} · ${timecode(plan.sourceDuration)} <a href="${esc(source + '&download=1')}" class="text-button">下载原片</a></p><p class="form-error" data-source-error role="status" hidden>浏览器无法播放这份原片，可下载后按时间码核对。</p>
+        <div class="detail-title"><h3>原片与时间码</h3><output data-source-clock>00:00.000 / ${timecode(record.sourceDuration)}</output></div><div class="recording-source-image"><video controls playsinline preload="metadata" src="${esc(source)}" aria-label="原片预览"></video><span data-focus-marker hidden aria-hidden="true"></span></div>
+        <label class="recording-scrub">在原片中定位<input type="range" data-source-range min="0" max="${record.sourceDuration}" value="0" step="0.001"></label>
+        ${plan.scenes.length ? `<details class="recording-step-list"><summary>查看识别到的步骤</summary><ol class="recording-source-scenes">${plan.scenes.map((scene, index) => `<li><button type="button" class="text-button" data-editor-scene="${index}">${timecode(scene.start)}–${timecode(scene.end)}</button><span>${multi ? esc(plan.sources.find(item => item.id === scene.sourceId)?.name) + ' · ' : ''}${esc(scene.label)}</span></li>`).join('')}</ol></details>` : ''}
+        <p class="field-note"><span data-source-name>${esc(first?.name ?? batch.fileName)}</span> <a href="${esc(source + '&download=1')}" class="text-button" data-editor-download>下载原片</a></p><p class="form-error" data-source-error role="status" hidden>浏览器无法播放这份原片，可下载后按时间码核对。</p>
         </div><form id="recording-edit-form" data-edit-form novalidate><p class="field-note">${plan.retryDraft ? '这里显示上次提交的调整，可继续修改后重试。' : '时间用分:秒.毫秒填写，也可以直接输入秒数。'}</p>
         ${plan.layouts ? `<div class="recording-draft-fields"><label>成片标题<input data-title required maxlength="58" value="${esc(plan.title)}"></label><label>用途<input data-goal maxlength="140" value="${esc(plan.goal)}"></label>
         <label>画幅<select data-format><option value="16:9">16:9 横屏</option><option value="9:16">9:16 竖屏</option></select></label>
@@ -556,6 +636,7 @@ export function createRecordingControls({ document, request, upload, escape: esc
         <p class="field-note">${plan.voiceReady ? '试听会发送第一段旁白的前 60 个字符，可能产生合成用量。' : '真实模式下配置豆包语音密钥后可试听。'}</p>
         <p class="field-note" role="status" data-voice-status></p><audio controls preload="metadata" aria-label="音色试听" data-voice-audio hidden></audio></fieldset>` : ''}
         <h3 class="recording-shot-heading">选段与旁白</h3><div class="recording-shot-navigation" data-shot-navigation aria-label="成片片段"></div>
+        ${plan.layouts ? '<div class="detail-actions recording-order"><span class="field-note">可拖动片段调整顺序</span><button type="button" class="text-button" data-move-shot="-1">前移</button><button type="button" class="text-button" data-move-shot="1">后移</button></div>' : ''}
         <div data-shot-list>${plan.shots.map((shot, index) => shotFields(shot, index, plan)).join('')}</div>
         <div class="detail-actions">${plan.layouts ? '<button class="button" type="button" data-add-shot>添加片段</button>' : ''}</div></form></div>`;
       editor.insertAdjacentHTML('beforeend', `<footer class="workflow-footer"><button class="button" type="button" data-editor-close>取消</button>
@@ -572,7 +653,7 @@ export function createRecordingControls({ document, request, upload, escape: esc
       video.addEventListener('error', () => { content.querySelector('[data-source-error]').hidden = false; });
       video.addEventListener('timeupdate', () => {
         range.value = video.currentTime;
-        clock.textContent = `${timecode(video.currentTime)} / ${timecode(plan.sourceDuration)}`;
+        clock.textContent = `${timecode(video.currentTime)} / ${timecode(record.sourceDuration)}`;
         if (record.playback !== null && video.currentTime >= record.playback) {
           video.pause();
           video.currentTime = record.playback;
@@ -587,16 +668,30 @@ export function createRecordingControls({ document, request, upload, escape: esc
   function readShot(row) {
     const start = readTimecode(row.querySelector('[data-start]').value);
     const end = readTimecode(row.querySelector('[data-end]').value);
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end > Math.round(editing.plan.sourceDuration * 1000) / 1000 || end - start < .099999) {
+    const sourceId = row.querySelector('[data-shot-source]')?.value;
+    const duration = sourceId ? editing.plan.sources.find(item => item.id === sourceId)?.duration : editing.plan.sourceDuration;
+    if (!Number.isFinite(duration) || !Number.isFinite(start) || !Number.isFinite(end) || end > Math.round(duration * 1000) / 1000 || end - start < .099999) {
       throw new Error(`${row.querySelector('legend').textContent}的起止时间须在原片范围内，且至少保留 0.1 秒。`);
     }
     const focus = readFocus(row);
-    return { start, end, text: row.querySelector('[data-narration]').value.trim(), ...(focus ? { focus } : {}) };
+    return { start, end, text: row.querySelector('[data-narration]').value.trim(), ...(sourceId ? { sourceId } : {}), ...(focus ? { focus } : {}) };
   }
 
   editor.addEventListener('change', event => {
     const select = event.target;
     if (!editing?.plan) return;
+    if (select.matches('[data-shot-source]')) {
+      const row = select.closest('[data-shot]');
+      row.querySelector('[data-start]').value = row.querySelector('[data-end]').value = '';
+      const scenes = row.querySelector('[data-scene]');
+      if (scenes) scenes.innerHTML = sceneOptions(editing.plan, select.value);
+      row.querySelector('[data-focus-enabled]').checked = false;
+      row.querySelector('[data-focus-values]').hidden = true;
+      selectEditorSource(editing, select.value);
+      updateShotControls(select.form);
+      editError('');
+      return;
+    }
     if (select.matches('[data-voice-choice], [data-voice-id]')) {
       editor.querySelector('[data-manual-voice]').hidden = editor.querySelector('[data-voice-choice]').value !== manualVoice;
       clearPreview();
@@ -616,6 +711,7 @@ export function createRecordingControls({ document, request, upload, escape: esc
     const row = select.closest('[data-shot]');
     row.querySelector('[data-start]').value = timecode(scene.start);
     row.querySelector('[data-end]').value = timecode(scene.end);
+    selectEditorSource(editing, scene.sourceId);
     select.value = '';
     updateShotControls(select.form);
     editError('');
@@ -629,17 +725,25 @@ export function createRecordingControls({ document, request, upload, escape: esc
     if (shotButton && editing?.plan) {
       const video = editor.querySelector('video');
       if (shotButton.matches('[data-editor-scene]')) {
-        settlePosition(video, editing.plan.scenes[Number(shotButton.dataset.editorScene)].start, editing);
+        const scene = editing.plan.scenes[Number(shotButton.dataset.editorScene)];
+        selectEditorSource(editing, scene.sourceId);
+        settlePosition(video, scene.start, editing);
       } else {
         const index = Number(shotButton.dataset.selectShot);
         const form = editor.querySelector('form');
         updateShotControls(form, index);
         form.querySelector(`[data-select-shot="${index}"]`).focus();
         const row = form.querySelectorAll('[data-shot]')[index];
+        selectEditorSource(editing, row.querySelector('[data-shot-source]')?.value);
         const start = readTimecode(row.querySelector('[data-start]').value);
         if (Number.isFinite(start)) settlePosition(video, start, editing);
         showFocus(null);
       }
+      return;
+    }
+    const move = event.target.closest('[data-move-shot]');
+    if (move && editing?.plan) {
+      moveShot(move.form, editing.activeShot, editing.activeShot + Number(move.dataset.moveShot));
       return;
     }
     const button = event.target.closest('[data-play-shot], [data-use-position], [data-add-shot], [data-remove-shot], [data-preview-focus]');
@@ -651,14 +755,17 @@ export function createRecordingControls({ document, request, upload, escape: esc
     try {
       if (button.matches('[data-add-shot]')) {
         const form = editor.querySelector('form');
-        form.querySelector('[data-shot-list]').insertAdjacentHTML('beforeend', shotFields({ text: '' }, form.querySelectorAll('[data-shot]').length, record.plan));
+        form.querySelector('[data-shot-list]').insertAdjacentHTML('beforeend', shotFields({ text: '', sourceId: record.sourceId }, form.querySelectorAll('[data-shot]').length, record.plan));
         updateShotControls(form, form.querySelectorAll('[data-shot]').length - 1);
         form.querySelector('[data-shot]:not([hidden]) [data-start]').focus();
       } else if (button.matches('[data-remove-shot]')) {
         row.remove();
-        updateShotControls(editor.querySelector('form'));
+        const form = editor.querySelector('form');
+        updateShotControls(form);
+        if (record.plan.sources?.length > 1) form.querySelector(`[data-select-shot="${record.activeShot}"]`).click();
         if (record.focused === row) { record.focused = null; showFocus(null); }
       } else if (button.matches('[data-preview-focus]')) {
+        selectEditorSource(record, row.querySelector('[data-shot-source]')?.value);
         if (!video.readyState) throw new Error('请先载入原片。');
         video.pause();
         const start = readTimecode(row.querySelector('[data-start]').value);
@@ -666,12 +773,15 @@ export function createRecordingControls({ document, request, upload, escape: esc
         record.focused = row;
         showFocus(row, true);
       } else if (button.dataset.usePosition) {
+        const fileId = row.querySelector('[data-shot-source]')?.value;
+        if (fileId && record.sourceId !== fileId) throw new Error('请先打开这个片段的来源文件，再使用当前时间。');
         if (!video.readyState) throw new Error('请先载入原片，再使用当前播放位置。');
         const field = button.dataset.usePosition === 'start' ? '[data-start]' : '[data-end]';
         row.querySelector(field).value = timecode(video.currentTime);
         updateShotControls(button.form);
       } else {
         const shot = readShot(row);
+        selectEditorSource(record, shot.sourceId);
         video.currentTime = shot.start;
         record.playback = shot.end;
         if (record.plan.layouts) { record.focused = row; showFocus(row); }
@@ -759,11 +869,10 @@ export function createRecordingControls({ document, request, upload, escape: esc
         reviewer.querySelector('[data-review-detail]').innerHTML = `<p>${esc(qualityStatus)}</p>${clip.editable ? '<button type="button" class="button quiet" data-review-edit>查看原片片段与改片</button>' : ''}`;
         return;
       }
-      const ranges = report.shots.map((shot, index) => `<li><button class="text-button" type="button" data-review-seek="${index}">${timecode(shot.start)}–${timecode(shot.end)}</button> ${esc(shot.text || '')}</li>`).join('');
+      const ranges = report.shots.map((shot, index) => `<li><button class="text-button" type="button" data-review-seek="${index}">${shot.sourceName ? esc(shot.sourceName) + ' · ' : ''}${timecode(shot.start)}–${timecode(shot.end)}</button> ${esc(shot.text || '')}</li>`).join('');
       const checked = report.quality?.decoded ? `已通过解码检查。${report.quality.warnings?.length ? '请查看：' + report.quality.warnings.join('、') : '未检测到长黑屏或过长的无声区间。'}` : '此版本可预览和手动审核。';
-      const source = `${appPath}api/recordings/${batch.id}/source?mode=${encodeURIComponent(state.mode)}`;
       reviewer.querySelector('[data-review-original]').innerHTML = `<details class="recording-step-list"><summary>核对原片片段</summary><ol>${ranges}</ol>
-        <div class="recording-player" data-review-source hidden><video controls playsinline preload="none" aria-label="对应原片片段" data-src="${esc(source)}"></video></div></details>`;
+        <div class="recording-player" data-review-source hidden><video controls playsinline preload="none" aria-label="对应原片片段"></video></div></details>`;
       reviewer.querySelector('[data-review-detail]').innerHTML = `<h3>成片质量</h3><p class="field-note">${esc(checked)}</p>
         <p>${esc(qualityStatus)}${previous?.notes ? ' · '+esc(previous.notes) : ''}</p>
         ${canReview ? `<form id="recording-review-form" class="automation-form" data-review-form><div class="recording-draft-fields">${Object.entries(scoring).map(([key, label]) => `<label>${label}<select name="${key}" required><option value="">请选择</option>${['0 分 · 需重做','1 分 · 需微调','2 分 · 可发布'].map((text, score) => `<option value="${score}" ${previous?.scores?.[key] === score ? 'selected' : ''}>${text}</option>`).join('')}</select></label>`).join('')}
@@ -810,7 +919,11 @@ export function createRecordingControls({ document, request, upload, escape: esc
       const video = source.querySelector('video');
       reviewer.querySelector('video').pause();
       source.hidden = false;
-      if (!video.hasAttribute('src')) video.src = video.dataset.src;
+      const url = sourceUrl(selection.batch.id, selection.current.mode, shot.sourceId);
+      if (video.getAttribute('src') !== url) {
+        video.pause();
+        video.setAttribute('src', url);
+      }
       video.currentTime = shot.start;
       reviewSelection.stopAt = shot.end;
       void video.play().catch(() => reviewError(new Error('暂时无法播放原片。可在改片页面下载原片核对。')));
@@ -859,6 +972,13 @@ export function createRecordingControls({ document, request, upload, escape: esc
   function changeSurface(event) {
     if (!visible() || state.surface !== event.currentTarget) return;
     const {surface} = state;
+    if (event.target.matches('[data-source-file-view]')) {
+      state.sourceId = event.target.value;
+      state.sourceStop = null;
+      renderSource(surface, activeBatch());
+      surface.querySelector('[data-source-file-view]')?.focus();
+      return;
+    }
     if (event.target.matches('[data-recording-filter] select')) {
       state.filter = event.target.value;
       render();

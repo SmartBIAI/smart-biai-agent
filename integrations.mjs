@@ -297,7 +297,7 @@ async function aiObject(config, input, maxTokens = 2048, { frames, timeout = 450
   }
   const text = JSON.stringify(input);
   const content = frames?.length ? [{ type: 'input_text', text }, ...frames.flatMap(frame => [
-    { type: 'input_text', text: `${frame.time} 秒原片画面${frame.candidate ? `（候选 ${frame.candidate}）` : ''}` },
+    { type: 'input_text', text: `${frame.fileName ? `${frame.fileName} · ` : ''}${frame.time} 秒原片画面${frame.candidate ? `（候选 ${frame.candidate}）` : ''}` },
     { type: 'input_image', image_url: frame.url }
   ])] : text;
   const deepseek = config.provider === 'deepseek';

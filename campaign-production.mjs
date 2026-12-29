@@ -145,12 +145,12 @@ export function productionIds(groups) {
 
 export function duplicateMedia(left, right) {
   if (left.identity && left.identity === right.identity) return true;
-  if (!left.sourceHash || left.sourceHash !== right.sourceHash) return false;
   const coverage = media => {
     const merged = [];
-    for (const range of [...media.ranges].sort((a, b) => a.start - b.start)) {
+    const ranges = (media.ranges || []).map(range => ({ ...range, hash: range.sourceHash ?? media.sourceHash }));
+    for (const range of ranges.sort((a, b) => (a.hash ?? '').localeCompare(b.hash ?? '') || a.start - b.start)) {
       const previous = merged.at(-1);
-      if (previous && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
+      if (previous && range.hash === previous.hash && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
       else merged.push({ ...range });
     }
     return merged;
@@ -158,6 +158,6 @@ export function duplicateMedia(left, right) {
   const a = coverage(left), b = coverage(right);
   const duration = ranges => ranges.reduce((total, range) => total + range.end - range.start, 0);
   const overlap = a.reduce((total, x) => total + b.reduce((sum, y) =>
-    sum + Math.max(0, Math.min(x.end, y.end) - Math.max(x.start, y.start)), 0), 0);
+    sum + (x.hash && x.hash === y.hash ? Math.max(0, Math.min(x.end, y.end) - Math.max(x.start, y.start)) : 0), 0), 0);
   return overlap > 0 && overlap / Math.max(duration(a), duration(b)) >= 0.8;
 }

@@ -71,11 +71,14 @@ export function validateRecordingEdits(shots, duration, flexible = false) {
   if (!Array.isArray(shots) || (flexible ? shots.length < 1 || shots.length > 8 : shots.length !== shotCount)) {
     throw mediaError(flexible ? '每条成片可使用 1 至 8 个片段。' : '请为当前视频填写每个镜头的选段和旁白。');
   }
+  const sources = Array.isArray(duration) ? new Map(duration.map(item => [item.id, item.duration])) : null;
   let total = 0;
   const cleaned = shots.map((shot, index) => {
-    const { start, end, text, focus } = shot ?? {};
+    const { start, end, text, focus, sourceId } = shot ?? {};
     const label = `片段 ${index + 1}`;
-    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end > Math.round(duration * 1000) / 1000 || (Math.min(end, duration) - start) < 0.099999) {
+    const length = sources ? sources.get(sourceId) : duration;
+    if (!Number.isFinite(length)) throw mediaError(`${label}请选择本批次内的源视频。`);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end > Math.round(length * 1000) / 1000 || (Math.min(end, length) - start) < 0.099999) {
       throw mediaError(`${label}的起止时间须在原片范围内，且至少保留 0.1 秒。`);
     }
     const narration = typeof text === 'string' ? text.replace(/\r\n?/g, '\n').trim() : '';
@@ -89,21 +92,21 @@ export function validateRecordingEdits(shots, duration, flexible = false) {
       if (fitWidth != null && (!Number.isFinite(fitWidth) || fitWidth < 24 || fitWidth > 100)) throw mediaError(`${label}的横向保留比例须在 24–100% 内。`);
       crop = { focus: { x, y, zoom, ...(fitWidth != null ? { fitWidth } : {}) } };
     }
-    total += Math.min(end, duration) - start;
-    return { start, end: Math.min(end, duration), text: narration, ...crop };
+    total += Math.min(end, length) - start;
+    return { start, end: Math.min(end, length), text: narration, ...(sources ? { sourceId } : {}), ...crop };
   });
   if (flexible && (total < 3 || total > 120)) throw mediaError('选段总时长须在 3 秒至 2 分钟之间。');
   return cleaned;
 }
 
 function manualShots(analysis, edits, manualOnly) {
-  return edits.map(({ start, end, text, focus, factIds }) => {
+  return edits.map(({ start, end, text, focus, factIds, sourceId }) => {
     let kind = 'source', bestOverlap = 0;
     for (const scene of manualOnly ? [] : (analysis.scenes ?? [])) {
       const overlap = Math.min(end, scene.to) - Math.max(start, scene.from);
       if (overlap > bestOverlap) { kind = scene.kind; bestOverlap = overlap; }
     }
-    return { kind, start, text, focus, factIds, footage: end - start, seconds: end - start };
+    return { kind, start, text, focus, factIds, sourceId, footage: end - start, seconds: end - start };
   });
 }
 
@@ -213,6 +216,17 @@ export async function renderRecording(file, analysis, purpose, revision, workdir
   if (!cuts?.length) throw mediaError(analysis.automaticIssue || '未能为这条视频可靠选段。可查看原片并手动选段。');
   const headline = previous?.headline || suggestion?.headline || '';
   const shots = manualShots(analysis, cuts, manualOnly || Boolean(draft));
+  if (Array.isArray(file)) {
+    const sources = new Map(analysis.sources.map(item => [item.id, item]));
+    const paths = new Map(file.map(item => [item.id, item.path]));
+    for (const shot of shots) {
+      shot.path = paths.get(shot.sourceId);
+      shot.stream = sources.get(shot.sourceId)?.stream;
+      if (!shot.path || !Number.isInteger(shot.stream)) throw mediaError('选段的源视频无法读取，请检查批次素材。');
+    }
+  } else {
+    for (const shot of shots) { shot.path = file; shot.stream = analysis.stream; }
+  }
   const layout = draft ? recordingLayouts[draft.format] : { width: 1080, height: 1920, frameWidth: 1008, frameHeight: 960, top: 360 };
   const { width, height, frameWidth, frameHeight, top } = layout;
   await mkdir(workdir, { recursive: true });
@@ -231,7 +245,7 @@ export async function renderRecording(file, analysis, purpose, revision, workdir
       const measured = take ? await measureNarration(runRecordingTool, audioFile, duration) : null;
       if (measured) shot.audioFilter = measured.filter;
       if (measured && draft && shot.footage - measured.duration >= 0.65) {
-        const changes = await scanRecordingActivity(runRecordingTool, file, analysis.stream, shot.start, shot.footage).catch(() => null);
+        const changes = await scanRecordingActivity(runRecordingTool, shot.path, shot.stream, shot.start, shot.footage).catch(() => null);
         shot.playback = planRecordingPace(shot.footage, measured.duration, changes, 3 * shot.footage / totalFootage);
       }
       const videoLength = shot.playback ? shot.playback.reduce((total, range) => total + range.end - range.start, 0) / 24 : shot.footage;
@@ -254,7 +268,7 @@ export async function renderRecording(file, analysis, purpose, revision, workdir
   for (const [index, shot] of shots.entries()) {
     const videoIn = index * 2;
     const audioIn = videoIn + 1;
-    inputs.push('-ss', shot.start.toFixed(3), '-t', shot.footage.toFixed(3), '-protocol_whitelist', 'file', '-f', 'mov', '-threads', '2', '-i', file);
+    inputs.push('-ss', shot.start.toFixed(3), '-t', shot.footage.toFixed(3), '-protocol_whitelist', 'file', '-f', 'mov', '-threads', '2', '-i', shot.path);
     if (shot.audioFile) inputs.push('-i', shot.audioFile);
     else inputs.push('-f', 'lavfi', '-t', String(shot.seconds), '-i', 'anullsrc=r=48000:cl=mono');
     const crops = {
@@ -265,7 +279,7 @@ export async function renderRecording(file, analysis, purpose, revision, workdir
       review: 'crop=iw*0.53:ih*0.67:iw*0.235:ih*0.165,'
     };
     const crop = draft ? focusCrop(shot.focus, layout) : analysis.wide === false ? '' : (crops[shot.kind] ?? '');
-    let source = `[${videoIn}:${analysis.stream}]`;
+    let source = `[${videoIn}:${shot.stream}]`;
     if (shot.playback) {
       const parts = shot.playback.map((_, slice) => `p${index}_${slice}`);
       filters.push(`${source}fps=24,split=${parts.length}${parts.map(part => `[${part}]`).join('')}`);
@@ -300,6 +314,7 @@ export async function renderRecording(file, analysis, purpose, revision, workdir
     ...(draft ? { format: draft.format, title: draft.title, description: draft.description || draft.goal, cta: draft.cta } : headline ? { headline } : {}),
     exports: ['cover', 'subtitles', 'copy'], quality,
     sourceRanges: shots.map(shot => shot.playback ? shot.playback.map(({ start, end }) => [shot.start + start / 24, Math.min(shot.start + shot.footage, shot.start + end / 24)]) : [[shot.start, shot.start + shot.footage]]),
-    shots: shots.map(({ kind, start, footage, text, focus, factIds }) => ({ kind, start, end: start + footage, text,
+    shots: shots.map(({ kind, start, footage, text, focus, factIds, sourceId }) => ({ kind, start, end: start + footage, text,
+      ...(sourceId ? { sourceId } : {}),
       ...(focus ? { focus } : {}), ...(factIds?.length ? { factIds } : {}) })) };
 }

@@ -1072,9 +1072,11 @@ async function campaignAsset(mode, reference) {
   const artifact=await recordingJobs.artifact(mode,batchId,purpose,revision);
   const hash=createHash('sha256');
   for await(const chunk of createReadStream(artifact.path))hash.update(chunk);
+  const sources=new Map(report.sources?.map(item=>[item.fileId,item.sha256||item.fileId]));
   const ranges=report.shots.flatMap(shot=>(shot.retained??[[shot.start,shot.end]])
-    .map(([start,end])=>({start,end})));
-  return {reference,identity:hash.digest('hex'),format:report.format,duration:report.duration,language:report.language,sourceHash:report.source.sha256||report.source.fileId,ranges};
+    .map(([start,end])=>({start,end,...(shot.sourceId?{sourceHash:sources.get(shot.sourceId)}:{})})));
+  return {reference,identity:hash.digest('hex'),format:report.format,duration:report.duration,language:report.language,
+    ...(report.sources?{}:{sourceHash:report.source.sha256||report.source.fileId}),ranges};
 }
 
 function campaignApprovedAsset(mode,projectId,input) {
@@ -1133,14 +1135,18 @@ async function recordingAgentCard(mode, tool, args, prior, attachment) {
   const projectId = args.projectId ? validId(args.projectId) : sourceBatch?.projectId ?? previous?.projectId;
   const project = projectId ? contentOperations.project(mode, projectId) : null;
   if (sourceBatch && sourceBatch.projectId !== projectId) fail(409, '请选择原片所属的项目，或在当前对话上传源视频。');
-  const source = sourceBatch ? await recordingJobs.source(mode, sourceBatchId) : attachment ?? (previous?.fileId ? await getUpload(previous.fileId) : null);
-  if (source && !/\.(mp4|mov)$/i.test(source.name)) fail(422, '源视频支持 MP4 或 MOV，请更换附件。');
+  const sources = sourceBatch ? sourceBatch.sources : attachment ? [attachment].flat() :
+    await Promise.all((previous?.fileIds ?? (previous?.fileId ? [previous.fileId] : [])).map(getUpload));
+  const [source] = sources;
+  if (sources.some(item=>!/\.(mp4|mov)$/i.test(item.name))) fail(422, '源视频支持 MP4 或 MOV，请更换附件。');
   const language = args.language ?? previous?.language ?? 'auto';
   if (!['auto', 'zh-CN', 'en'].includes(language)) fail(422, '请选择跟随原片、简体中文或英语旁白。');
   const goals = args.goals === undefined ? previous?.goals ?? '' : validateText(args.goals, 600, '成片用途', false);
   const missing = [!project && '已保存的项目', !source && '一段源视频'].filter(Boolean);
   return { text: missing.length ? `请继续补充${missing.join('和')}。` : '已选好源视频。确认后开始分析并准备成片草稿。', card: {
-    kind: 'draft', id: randomUUID(), projectId, projectName: project?.name, fileId: source?.id, fileName: source?.name,
+    kind: 'draft', id: randomUUID(), projectId, projectName: project?.name, fileId: source?.id,
+    ...(sources.length > 1 ? {fileIds: sources.map(item => item.id)} : {}),
+    fileName: sources.length > 1 ? `${source.name} 等 ${sources.length} 段原片` : source?.name,
     sourceBatchId, language, goals, missing, ready: !missing.length
   } };
 }
@@ -1750,7 +1756,7 @@ const server = createServer(async (request, response) => {
       if (!['mock', 'live'].includes(mode)) fail(400, '运行模式无效。');
       const [, id, purpose, type] = recordingVideo;
       if (!purpose) {
-        const source = await recordingJobs.source(mode, id);
+        const source = await recordingJobs.source(mode, id, url.searchParams.get('file'));
         const extension = extname(source.name).toLowerCase();
         const disposition = url.searchParams.has('download') ? `attachment; filename="biai-agent-recording${extension}"` : 'inline';
         return await sendMediaFile(request, response, source, extension, disposition);

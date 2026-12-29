@@ -6,6 +6,48 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { createRecordingJobs } from '../recording-jobs.mjs';
 
+test('a multi-source draft validates each file, preserves source order on redo and pins approved revisions', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const projectId = randomUUID(), batchId = randomUUID(), first = randomUUID(), second = randomUUID();
+  const files = [{id:first,name:'main.mp4',duration:28}, {id:second,name:'detail.mov',duration:9}];
+  const shots = [{sourceId:first,start:12,end:17,text:'Show the whole product.'},{sourceId:second,start:2,end:6,text:'Show the detail.'}];
+  const jobs = createRecordingJobs(db,{
+    directory:tmpdir(),project:(_mode,id)=>({id}),file:async id=>files.find(item=>item.id===id),
+    analyze:async source=>{
+      assert.deepEqual(source,files);
+      return {duration:28,sources:files,steps:shots.map(({sourceId,start,end})=>({sourceId,start,end})),
+        drafts:[{title:'Two angles',format:'16:9',shots}]};
+    },
+    render:async(source,_analysis,_purpose,_version,_path,_mode,_edits,_manual,_previous,spec)=>{
+      assert.deepEqual(source,files);
+      return {title:spec.title, duration:9, shots:spec.shots, format:spec.format};
+    }
+  });
+  const body = {id:batchId,projectId,fileIds:[first,second]};
+  await jobs.create('mock',body);
+  assert.equal((await jobs.create('mock',body)).id,batchId);
+  await assert.rejects(jobs.create('mock',{...body,fileIds:[second,first]}),{status:409});
+  await assert.rejects(jobs.source('mock',batchId,randomUUID()),{status:404});
+  assert.equal((await jobs.source('mock',batchId,second)).name,'detail.mov');
+  await jobs.tick();
+  const {purpose,draftRevision} = jobs.get('mock',batchId).clips[0];
+  assert.throws(()=>jobs.saveDraft('mock',batchId,purpose,{revision:draftRevision,shots:[{...shots[0],sourceId:second}]}),{status:422});
+  jobs.confirm('mock',batchId,[{purpose,revision:draftRevision}]);
+  await jobs.tick();
+  const reference={batchId,purpose,revision:1};
+  jobs.review('mock',batchId,purpose,{revision:1,status:'approved',blocker:false,scores:{accuracy:2,purpose:2,alignment:2,readability:2,pace:2}});
+  assert.ok(jobs.approved('mock',reference));
+  jobs.redo('mock',batchId,purpose,1,[...shots].reverse());
+  await jobs.tick();
+  assert.deepEqual(jobs.report('mock',batchId,purpose,1).shots.map(shot=>shot.sourceName),['main.mp4','detail.mov']);
+  const updated=jobs.report('mock',batchId,purpose,2);
+  assert.deepEqual(updated.shots.map(shot=>shot.sourceName),['detail.mov','main.mp4']);
+  assert.equal(updated.shots[0].evidence[0].sourceId,second);
+  assert.ok(jobs.approved('mock',reference));
+  assert.throws(()=>jobs.approved('mock',{...reference,revision:2}),{status:409});
+});
+
 test('analysis saves optional drafts and renders only the confirmed versions', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());

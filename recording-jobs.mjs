@@ -11,12 +11,13 @@ import { recordingExports, reviewCriteria, reviewCsv } from './recording-exports
 const fail = (status, message) => { throw Object.assign(new Error(message), { status }); };
 const uuid = value => typeof value === 'string' && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(value);
 const maxDrafts = 5;
+const maxSources = 5;
 
 function shortText(value, max) {
   return typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '';
 }
 
-function draftSpec(input, duration, current, trusted = false) {
+function draftSpec(input, analysis, current, trusted = false) {
   const title = shortText(input?.title ?? current?.title, 58);
   const goal = shortText(input?.goal ?? current?.goal, 140);
   const format = input?.format ?? current?.format;
@@ -28,8 +29,8 @@ function draftSpec(input, duration, current, trusted = false) {
   if (voiceId !== '' && !validSpeaker(voiceId)) fail(422, '请输入有效的豆包音色 ID。');
   const source = input?.shots ?? current?.shots;
   const origin = trusted ? source : current?.shots;
-  const shots = validateRecordingEdits(source, duration, true).map(shot => {
-    const original = origin?.find(item => item.start === shot.start && item.end === shot.end && item.text === shot.text);
+  const shots = validateRecordingEdits(source, analysis.sources ?? analysis.duration, true).map(shot => {
+    const original = origin?.find(item => item.sourceId === shot.sourceId && item.start === shot.start && item.end === shot.end && item.text === shot.text);
     return original?.factIds?.length ? { ...shot, factIds: original.factIds } : shot;
   });
   return { title, goal, format, ...(description ? { description } : {}), ...(cta ? { cta } : {}), ...(voiceId ? { voiceId } : {}), ...(Number.isInteger(voiceRate) ? { voiceRate } : {}), shots };
@@ -52,7 +53,7 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
   UPDATE recording_variant SET status='queued' WHERE status='working';`);
   const batchColumns = new Set(db.prepare('PRAGMA table_info(recording_batch)').all().map(column => column.name));
   const variantColumns = new Set(db.prepare('PRAGMA table_info(recording_variant)').all().map(column => column.name));
-  for (const [name, type] of [['stage', 'TEXT'], ['goals', 'TEXT'], ['analysis_error', 'TEXT'], ['project_snapshot', 'TEXT']]) {
+  for (const [name, type] of [['stage', 'TEXT'], ['goals', 'TEXT'], ['analysis_error', 'TEXT'], ['project_snapshot', 'TEXT'], ['source_files', 'TEXT']]) {
     if (!batchColumns.has(name)) db.exec(`ALTER TABLE recording_batch ADD COLUMN ${name} ${type}`);
   }
   if (!batchColumns.has('language')) db.exec('ALTER TABLE recording_batch ADD COLUMN language TEXT');
@@ -82,13 +83,17 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
     return row;
   }
 
+  const sourceFiles = row => JSON.parse(row.source_files) ?? [{ id: row.file_id, name: row.file_name }];
+  const sourceDetails = (row, analysis) => analysis?.sources ?? sourceFiles(row).map(item => ({ ...item, duration: analysis?.duration }));
+
   function view(row) {
     const analysis = JSON.parse(row.analysis);
     return {
       id: row.id, projectId: row.project_id, fileName: row.file_name, created: row.created, language:row.language??'auto',
       analyzed: Boolean(analysis), stage: row.stage, analysisError: row.analysis_error || analysis?.automaticIssue,
       evidence: analysis?.evidence, sourceDuration: analysis?.duration, sourceFileId: row.file_id,
-      scenes: analysis?.steps?.map(({label, start, end}) => ({label, start, end})),
+      sources: sourceDetails(row, analysis).map(({id,name,duration,evidence}) => ({id,name,duration,evidence})),
+      scenes: analysis?.steps?.map(({label, start, end, sourceId}) => ({label, start, end, sourceId})),
       clips: variants.all(row.id).map(item => {
         const result = item.result ? JSON.parse(item.result) : null;
         const spec = JSON.parse(item.spec);
@@ -116,23 +121,32 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
   }
 
   async function create(mode, body, {projectSnapshot,actor} = {}) {
-    if (!uuid(body.id) || !uuid(body.fileId)) fail(400, '请选择有效的源视频。');
+    const ids = body.fileIds ?? [body.fileId];
+    if (!uuid(body.id) || !Array.isArray(ids) || !ids.length || ids.length > maxSources || !ids.every(uuid) || new Set(ids).size !== ids.length) {
+      fail(400, `请选择 1 至 ${maxSources} 个有效且不重复的源视频。`);
+    }
     const selected = project(mode, body.projectId);
-    const source = await file(body.fileId);
-    if (!['.mp4', '.mov'].includes(extname(source.name).toLowerCase())) fail(422, '请选择 MP4 或 MOV 格式的源视频。');
+    const files = await Promise.all(ids.map(file));
+    if (files.some(source => !['.mp4', '.mov'].includes(extname(source.name).toLowerCase()) || source.size > 100 * 1024 * 1024)) {
+      fail(422, '请选择 100 MB 以内的 MP4 或 MOV 源视频。');
+    }
+    const [primary] = files;
     const existing = db.prepare('SELECT * FROM recording_batch WHERE id=?').get(body.id);
     if (existing) {
-      if (existing.mode !== mode || existing.project_id !== selected.id || existing.file_id !== source.id) fail(409, '该批次编号已被另一段源视频使用。');
+      if (existing.mode !== mode || existing.project_id !== selected.id || JSON.stringify(sourceFiles(existing).map(item => item.id)) !== JSON.stringify(ids)) {
+        fail(409, '该批次编号已被其他源视频使用。');
+      }
       return view(existing);
     }
-    const goals = typeof body.goals === 'string' ? body.goals.split(/\r?\n/).map(line => shortText(line, 140)).filter(Boolean).slice(0, maxDrafts) : [];
+    const goals = typeof body.goals === 'string' ? body.goals.split(/\r?\n/).map(line => shortText(line, 140)).filter(Boolean).slice(0, ids.length > 1 ? 1 : maxDrafts) : [];
     const facts = projectSnapshot ?? selected;
     const snapshot = Object.fromEntries(['name', 'revision', 'facts', 'sellingPoints', 'audience', 'brand', 'constraints', 'productVersion', 'featureStatus', 'cta', 'industryDetails']
       .filter(key => facts[key] !== undefined).map(key => [key, facts[key]]));
     const language = body.language ?? 'auto';
     if (!['auto', 'zh-CN', 'en'].includes(language)) fail(422, '请选择跟随原片、简体中文或英语旁白。');
-    db.prepare(`INSERT INTO recording_batch(id,mode,project_id,file_id,file_name,created,stage,goals,project_snapshot,language) VALUES (?,?,?,?,?,?,'queued',?,?,?)`)
-      .run(body.id, mode, selected.id, source.id, source.name, Date.now(), JSON.stringify(goals), JSON.stringify(snapshot), language);
+    db.prepare(`INSERT INTO recording_batch(id,mode,project_id,file_id,file_name,created,stage,goals,project_snapshot,language,source_files) VALUES (?,?,?,?,?,?,'queued',?,?,?,?)`)
+      .run(body.id, mode, selected.id, primary.id, primary.name, Date.now(), JSON.stringify(goals), JSON.stringify(snapshot), language,
+        ids.length > 1 ? JSON.stringify(files.map(({id,name}) => ({id,name}))) : null);
     usage?.(mode,'productionRequested',{projectId:selected.id,productionId:body.id},{actor,source:'recording'},'recording:'+body.id);
     return view(find(mode, body.id));
   }
@@ -177,6 +191,7 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
     const recommendations = spec ? suggestions(mode, batch.project_id, spec) : undefined;
     if (spec) return { ...spec, recommendations, voiceReady: Boolean(narration?.(mode)?.key), revision: item.status === 'draft' ? item.draft_revision : item.revision,
       sourceDuration: analysis.duration, scenes: analysis.steps ?? [], layouts: recordingLayouts, retryDraft: item.status === 'failed',
+      sources: sourceDetails(batch, analysis).map(({id,name,duration}) => ({id,name,duration})),
       shots: spec.shots.length ? spec.shots : [{ start: null, end: null, text: '' }] };
     const plan = recordingEditPlan(analysis, purpose, JSON.parse(item.result), JSON.parse(item.edits));
     return { ...plan, revision: item.revision, title: recordingTitle(purpose), retryDraft: item.status === 'failed' && Boolean(item.edits) };
@@ -186,7 +201,7 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
     const batch = find(mode, id);
     const item = variant(id, purpose);
     if (item.status !== 'draft' || item.draft_revision !== body.revision) fail(409, '成片草稿已变化，请重新打开。');
-    const spec = draftSpec(body, JSON.parse(batch.analysis).duration, JSON.parse(item.spec));
+    const spec = draftSpec(body, JSON.parse(batch.analysis), JSON.parse(item.spec));
     db.prepare('UPDATE recording_variant SET spec=?, draft_revision=draft_revision+1 WHERE batch_id=? AND purpose=?').run(JSON.stringify(spec), id, purpose);
     if (spec.voiceId && typeof body.voiceId === 'string') voices?.remember(batch.project_id, spec.voiceId);
     return view(batch);
@@ -195,13 +210,13 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
   function confirm(mode, id, selected) {
     const batch = find(mode, id);
     if (batch.stage !== 'ready' || !Array.isArray(selected) || selected.length < 1 || selected.length > maxDrafts) fail(422, '请选择要制作的成片草稿。');
-    const duration = JSON.parse(batch.analysis).duration;
+    const analysis = JSON.parse(batch.analysis);
     const items = new Map();
     for (const choice of selected) {
       if (!uuid(choice?.purpose) || items.has(choice.purpose)) fail(422, '请选择有效且不重复的成片草稿。');
       const item = variant(id, choice.purpose);
       if (item.draft_revision !== choice.revision) fail(409, '成片草稿已变化，请重新确认。');
-      items.set(choice.purpose, item.status === 'draft' ? applyVoice(mode, batch.project_id, draftSpec(JSON.parse(item.spec), duration, null, true)) : null);
+      items.set(choice.purpose, item.status === 'draft' ? applyVoice(mode, batch.project_id, draftSpec(JSON.parse(item.spec), analysis, null, true)) : null);
     }
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -220,9 +235,9 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
     let spec = JSON.parse(item.spec);
     if (edits !== undefined) {
       if (!batch.analysis) fail(409, '请等原片分析完成后再调整选段。');
-      const duration = JSON.parse(batch.analysis).duration;
-      if (spec) spec = draftSpec({ ...changes, shots: edits }, duration, spec);
-      else saved = JSON.stringify(validateRecordingEdits(edits, duration));
+      const analysis = JSON.parse(batch.analysis);
+      if (spec) spec = draftSpec({ ...changes, shots: edits }, analysis, spec);
+      else saved = JSON.stringify(validateRecordingEdits(edits, analysis.duration));
     }
     if (spec) spec = applyVoice(mode, batch.project_id, spec);
     const nextSpec = spec ? JSON.stringify(spec) : null;
@@ -233,7 +248,12 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
     return view(batch);
   }
 
-  async function source(mode, id) { return file(find(mode, id).file_id); }
+  async function source(mode, id, fileId) {
+    const row = find(mode, id);
+    const selected = fileId == null ? row.file_id : fileId;
+    if (!sourceFiles(row).some(item => item.id === selected)) fail(404, '找不到本批次的这段原片。');
+    return file(selected);
+  }
 
   function revisionResult(mode, id, purpose, requested) {
     const batch = find(mode, id);
@@ -283,10 +303,13 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
     const { batch, result, review, revision, created } = revisionResult(mode, id, purpose, requested);
     const analysis = JSON.parse(batch.analysis);
     const source = { fileId: batch.file_id, name: batch.file_name, duration: analysis?.duration, sha256: analysis?.sha256 };
-    const shots = (result.shots ?? []).map((shot, index) => ({ ...shot, retained: result.sourceRanges?.[index],
-      evidence: (analysis?.steps ?? []).filter(step => Math.min(step.end, shot.end) - Math.max(step.start, shot.start) > .1),
+    const sources = analysis?.sources?.map(({id,name,duration,sha256}) => ({fileId:id,name,duration,sha256}));
+    const names = new Map(sources?.map(item => [item.fileId, item.name]));
+    const shots = (result.shots ?? []).map((shot, index) => ({ ...shot, ...(shot.sourceId ? {sourceName:names.get(shot.sourceId)} : {}),
+      retained: result.sourceRanges?.[index],
+      evidence: (analysis?.steps ?? []).filter(step => step.sourceId === shot.sourceId && Math.min(step.end, shot.end) - Math.max(step.start, shot.start) > .1),
       facts: (analysis?.facts ?? []).filter(fact => shot.factIds?.includes(fact.id)) }));
-    return { revision, created, source, title: result.title ?? recordingTitle(purpose), duration: result.duration, format: result.format ?? '9:16', language:batch.language??'auto',
+    return { revision, created, source, ...(sources ? { sources } : {}), title: result.title ?? recordingTitle(purpose), duration: result.duration, format: result.format ?? '9:16', language:batch.language??'auto',
       renderSeconds: result.renderSeconds, quality: result.quality, review, shots };
   }
 
@@ -330,17 +353,19 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
       const started=Date.now(),context={projectId:pending.project_id,productionId:pending.id};
       let status='failed';
       try {
-        const source = await file(pending.file_id);
-        const analysis = await analyze(source.path, join(batchPath(pending.id), 'analysis'), { mode: pending.mode, goals: JSON.parse(pending.goals),
+        const files = await Promise.all(sourceFiles(pending).map(item => file(item.id)));
+        const analysis = await analyze(files.length === 1 ? files[0].path : files, join(batchPath(pending.id), 'analysis'), { mode: pending.mode, goals: JSON.parse(pending.goals),
           project: JSON.parse(pending.project_snapshot), language: pending.language ?? 'auto', workflow: true,
           usage:(kind,detail)=>usage?.(pending.mode,kind,context,detail) });
-        if (source.size > 0) {
+        for (const source of files) {
+          if (!(source.size > 0)) continue;
           const hash = createHash('sha256');
           for await (const chunk of createReadStream(source.path)) hash.update(chunk);
-          analysis.sha256 = hash.digest('hex');
+          const metadata = files.length === 1 ? analysis : analysis.sources.find(item => item.id === source.id);
+          metadata.sha256 = hash.digest('hex');
         }
         const drafts = (analysis.drafts ?? []).slice(0, maxDrafts).flatMap(item => {
-          try { return [draftSpec(item, analysis.duration, null, true)]; } catch { return []; }
+          try { return [draftSpec(item, analysis, null, true)]; } catch { return []; }
         });
         db.exec('BEGIN IMMEDIATE');
         try {
@@ -363,19 +388,20 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
     const started=Date.now();
     let status='failed';
     try {
-      const source = await file(row.file_id);
+      const files = await Promise.all(sourceFiles(row).map(item => file(item.id)));
+      const source = files.length === 1 ? files[0].path : files;
       const edits = JSON.parse(row.edits);
       const previous = JSON.parse(row.result);
       const spec = JSON.parse(row.spec);
       analysis = JSON.parse(row.analysis);
       if (!analysis || (!spec && row.revision > 1 && !edits && !previous && !analysis.plan?.clips?.[row.purpose])) {
-        analysis = await analyze(source.path, join(batchPath(row.id), 'analysis'), { mode: row.mode });
+        analysis = await analyze(source, join(batchPath(row.id), 'analysis'), { mode: row.mode });
         db.prepare('UPDATE recording_batch SET analysis=? WHERE id=?').run(JSON.stringify(analysis), row.id);
       }
       const manualOnly = Boolean(edits && (!previous || previous.manualOnly) && !analysis.plan?.clips?.[row.purpose]);
       const configured=narration?.(row.mode);
       const voiceConfig=configured?{...configured,onUsage:detail=>usage?.(row.mode,'voiceSynthesis',context,detail)}:null;
-      const result = await render(source.path, analysis, row.purpose, row.revision, join(batchPath(row.id), row.purpose, String(row.revision)), row.mode, edits, manualOnly, previous, spec, voiceConfig);
+      const result = await render(source, analysis, row.purpose, row.revision, join(batchPath(row.id), row.purpose, String(row.revision)), row.mode, edits, manualOnly, previous, spec, voiceConfig);
       const now = Date.now();
       const rendered = JSON.stringify({ ...result, revision: row.revision, renderSeconds: (now - started) / 1000, ...(manualOnly ? { manualOnly } : {}) });
       db.exec('BEGIN IMMEDIATE');
