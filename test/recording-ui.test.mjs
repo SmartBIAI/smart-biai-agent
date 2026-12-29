@@ -5,6 +5,55 @@ import { JSDOM } from 'jsdom';
 import { createRecordingControls } from '../web/recording.js';
 import { recordingLayouts } from '../recording-media.mjs';
 
+test('workbench shows queued, in-progress and failed analysis in both tabs and retries with the same parameters', async t => {
+  const { window } = new JSDOM('<article></article>');
+  t.after(() => window.close());
+  const { document } = window;
+  window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  window.HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new window.Event('close')); };
+  const sources = [{ id: 'first', name: 'front.mp4' }, { id: 'second', name: 'detail.mov' }];
+  const batch = { id: 'batch', stage: 'queued', fileName: 'front.mp4', sourceFileId: 'first', created: 1, clips: [], sources, goals: '产品介绍', language: 'en' };
+  let status = batch;
+  const controls = createRecordingControls({ document, appPath: '/', escape: String, formatDate: String,
+    request: async route => {
+      if (route === 'projects/project/recordings') return [batch];
+      if (route === 'recordings/batch' && status instanceof Error) throw status;
+      if (route === 'recordings/batch') return status;
+      throw Error(route);
+    }
+  });
+  const host = document.querySelector('article');
+  await controls.mount(host, { id: 'project', name: '测试项目', recordings: sources }, 'live');
+  t.after(() => controls.unmount());
+  const progress = host.querySelector('[data-recording-progress]');
+  const refresh = host.querySelector('[data-recording-refresh]');
+  const retry = host.querySelector('[data-recording-reanalyze]');
+  assert.match(progress.textContent, /等待分析.*已收到 2 段/s);
+  assert.equal(retry.hidden, true);
+  host.querySelector('[data-recording-tab="source"]').click();
+  assert.equal(host.querySelectorAll('[data-source-file-view] option').length, 2);
+  assert.equal(progress.hidden, false);
+  status = { ...batch, stage: 'analyzing', analysisProgress: { phase: 'source', completed: 1, total: 2, updatedAt: 2 } };
+  refresh.click();
+  await ready();
+  assert.match(progress.textContent, /正在分析第 2\/2 段原片 · detail\.mov/);
+  status = Error('offline');
+  refresh.click();
+  await ready();
+  assert.match(progress.textContent, /暂时无法刷新/);
+  status = { ...batch, stage: 'failed', analysisError: '同一批次的源视频总时长最多 6 分钟。' };
+  refresh.click();
+  await ready();
+  assert.match(progress.textContent, /分析失败.*总时长最多 6 分钟/s);
+  assert.doesNotMatch(progress.textContent, /暂时无法刷新/);
+  assert.equal(retry.hidden, false);
+  retry.click();
+  const form = document.querySelector('dialog[open] form');
+  assert.equal(form.elements.goals.value, '产品介绍');
+  assert.equal(form.elements.language.value, 'en');
+  assert.equal(form.querySelector('[name=extraProjectFile][value=second]').checked, true);
+});
+
 test('multiple project sources can be submitted, previewed, replaced and reordered in the recording editor', async t => {
   const {window}=new JSDOM('<article></article>');
   t.after(()=>window.close());
@@ -24,6 +73,7 @@ test('multiple project sources can be submitted, previewed, replaced and reorder
     request:async(route,body)=>{
       requests.push({route,body});
       if(route==='projects/project/recordings')return [];
+      if(route==='recordings' && requests.filter(item=>item.route==='recordings').length===1)throw Error('提交结果暂未返回');
       if(route==='recordings'||route.endsWith('/draft'))return batch;
       if(route.endsWith('/edit'))return {revision:1,title:'商品展示',layout:'16:9',format:'16:9',sourceDuration:21,scenes,sources,shots,layouts:recordingLayouts};
       return {};
@@ -35,8 +85,15 @@ test('multiple project sources can be submitted, previewed, replaced and reorder
   form.elements.projectFile.value='first';
   form.querySelector('[name=extraProjectFile][value=second]').checked=true;
   form.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
+  form.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
   await ready();
-  assert.deepEqual(requests.find(item=>item.route==='recordings').body.fileIds,['first','second']);
+  assert.equal(requests.filter(item=>item.route==='recordings').length,1);
+  assert.match(form.querySelector('[data-recording-error]').textContent,/提交结果暂未返回/);
+  form.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
+  await ready();
+  const [firstAttempt,retry]=requests.filter(item=>item.route==='recordings');
+  assert.deepEqual(firstAttempt.body.fileIds,['first','second']);
+  assert.deepEqual(retry.body,firstAttempt.body);
   host.querySelector('[data-edit-recording]').click();
   await ready();
   const editor=document.querySelector('.recording-editor');

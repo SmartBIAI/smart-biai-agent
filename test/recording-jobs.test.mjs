@@ -6,6 +6,41 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { createRecordingJobs } from '../recording-jobs.mjs';
 
+test('analysis progress survives page reads and repeat submissions reuse the matching pending batch', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const projectId = randomUUID();
+  const files = [{ id: randomUUID(), name: 'front.mp4', duration: 12 }, { id: randomUUID(), name: 'detail.mov', duration: 8 }];
+  let startAnalysis, finishAnalysis;
+  const started = new Promise(resolve => { startAnalysis = resolve; });
+  const finish = new Promise(resolve => { finishAnalysis = resolve; });
+  const jobs = createRecordingJobs(db, {
+    directory: tmpdir(), project: (_mode, id) => ({ id }), file: async id => files.find(item => item.id === id),
+    analyze: async (_files, _directory, { onProgress }) => {
+      onProgress('source', 1);
+      startAnalysis();
+      await finish;
+      return { duration: 12, sources: files, drafts: [] };
+    }
+  });
+  const input = { id: randomUUID(), projectId, fileIds: files.map(item => item.id), goals: '产品展示', language: 'en' };
+  assert.equal((await jobs.create('live', input)).stage, 'queued');
+  const worker = jobs.tick();
+  await started;
+  const [active] = jobs.list('live', projectId);
+  assert.equal(active.stage, 'analyzing');
+  assert.deepEqual(active.analysisProgress, { phase: 'source', total: 2, completed: 1, updatedAt: active.analysisProgress.updatedAt });
+  assert.ok(active.analysisProgress.updatedAt > 0);
+  assert.equal(active.goals, input.goals);
+  assert.equal((await jobs.create('live', { ...input, id: randomUUID() }, { reusePending: true })).id, input.id);
+  assert.notEqual((await jobs.create('live', { ...input, id: randomUUID(), language: 'auto' }, { reusePending: true })).id, input.id);
+  assert.equal(jobs.list('live', projectId).length, 2);
+  finishAnalysis();
+  await worker;
+  assert.equal(jobs.get('live', input.id).stage, 'ready');
+  assert.equal(jobs.get('live', input.id).analysisProgress, null);
+});
+
 test('a multi-source draft validates each file, preserves source order on redo and pins approved revisions', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());

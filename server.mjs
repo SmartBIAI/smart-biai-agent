@@ -1039,7 +1039,7 @@ function recordingNarration(mode) {
 
 const recordingJobs = createRecordingJobs(database, { directory, file: getUpload, project: contentOperations.project,
   narration: recordingNarration, voices: recordingVoices,usage:campaignUsage.record,
-  analyze: (file, folder, { mode, goals, project, language, workflow,usage }) => {
+  analyze: (file, folder, { mode, goals, project, language, workflow,usage,onProgress }) => {
     const env = currentEnv();
     const cloud = mode === 'live' && env('BIAI_RECORDING_ANALYSIS_PROVIDER') === 'cloud';
     const localPort = Number(env('BIAI_RECORDING_LOCAL_PORT'));
@@ -1056,7 +1056,7 @@ const recordingJobs = createRecordingJobs(database, { directory, file: getUpload
       finally{recordModel({provider:'local',model:localModel,status,seconds:(Date.now()-started)/1000});}
     };
     return analyzeRecording(file, folder, {
-      workflow, goals, project, language, includeFrames: Boolean(vision), whisper: env('BIAI_RECORDING_WHISPER'), whisperModel: env('BIAI_RECORDING_WHISPER_MODEL'),
+      workflow, goals, project, language, onProgress, includeFrames: Boolean(vision), whisper: env('BIAI_RECORDING_WHISPER'), whisperModel: env('BIAI_RECORDING_WHISPER_MODEL'),
       onTranscribe:detail=>usage?.('transcription',detail),
       plan: local ? evidence => callLocal(()=>planRecordingLocally(localPort, localModel, evidence)) :
         vision || ai?.ready ? (evidence, frames) => planRecording(vision || ai, evidence, frames,recordModel) : undefined,
@@ -1521,7 +1521,7 @@ async function api(request, path, searchParams) {
     if (path === '/api/accounts/sync') return socialAccounts(mode, true);
     const refreshWorks = path.match(/^\/api\/accounts\/([1-9]\d{0,18})\/works\/sync$/);
     if (refreshWorks) return socialWorks(mode, refreshWorks[1], 1,{ refresh:true,source:body.source,order:body.order });
-    if (path === '/api/recordings') return recordingJobs.create(mode,body,{actor:operator()});
+    if (path === '/api/recordings') return recordingJobs.create(mode,body,{actor:operator(),reusePending:true});
     if (path === '/api/recordings/from-conversation') {
       const conversationId = validId(body.conversationId);
       const conversation = conversationView(database.prepare('SELECT * FROM conversation WHERE mode=? AND id=?').get(mode, conversationId));

@@ -53,7 +53,7 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
   UPDATE recording_variant SET status='queued' WHERE status='working';`);
   const batchColumns = new Set(db.prepare('PRAGMA table_info(recording_batch)').all().map(column => column.name));
   const variantColumns = new Set(db.prepare('PRAGMA table_info(recording_variant)').all().map(column => column.name));
-  for (const [name, type] of [['stage', 'TEXT'], ['goals', 'TEXT'], ['analysis_error', 'TEXT'], ['project_snapshot', 'TEXT'], ['source_files', 'TEXT']]) {
+  for (const [name, type] of [['stage', 'TEXT'], ['goals', 'TEXT'], ['analysis_error', 'TEXT'], ['project_snapshot', 'TEXT'], ['source_files', 'TEXT'], ['analysis_progress', 'TEXT']]) {
     if (!batchColumns.has(name)) db.exec(`ALTER TABLE recording_batch ADD COLUMN ${name} ${type}`);
   }
   if (!batchColumns.has('language')) db.exec('ALTER TABLE recording_batch ADD COLUMN language TEXT');
@@ -61,7 +61,7 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
   for (const [name, type] of [['edits', 'TEXT'], ['spec', 'TEXT'], ['draft_revision', 'INTEGER NOT NULL DEFAULT 1']]) {
     if (!variantColumns.has(name)) db.exec(`ALTER TABLE recording_variant ADD COLUMN ${name} ${type}`);
   }
-  db.exec("UPDATE recording_batch SET stage='queued' WHERE stage='analyzing'");
+  db.exec("UPDATE recording_batch SET stage='queued', analysis_progress=NULL WHERE stage='analyzing'");
 
   const batches = db.prepare('SELECT * FROM recording_batch WHERE mode=? AND id=?');
   const variants = db.prepare('SELECT * FROM recording_variant WHERE batch_id=? ORDER BY rowid');
@@ -72,6 +72,8 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
   const work = db.prepare(`SELECT b.*,v.purpose,v.revision,v.edits,v.result,v.spec FROM recording_variant v JOIN recording_batch b ON b.id=v.batch_id
     WHERE v.status='queued' ORDER BY b.created, v.rowid LIMIT 1`);
   const analysisWork = db.prepare("SELECT * FROM recording_batch WHERE stage='queued' ORDER BY created LIMIT 1");
+  const activeAnalyses = db.prepare("SELECT * FROM recording_batch WHERE mode=? AND project_id=? AND stage IN ('queued','analyzing') ORDER BY created");
+  const storeProgress = db.prepare("UPDATE recording_batch SET analysis_progress=? WHERE id=? AND stage='analyzing'");
   const insertDraft = db.prepare("INSERT INTO recording_variant(batch_id,purpose,status,spec) VALUES (?,?,'draft',?)");
   const batchPath = id => join(directory, 'recording-renders', id);
   let busy = false;
@@ -91,6 +93,7 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
     return {
       id: row.id, projectId: row.project_id, fileName: row.file_name, created: row.created, language:row.language??'auto',
       analyzed: Boolean(analysis), stage: row.stage, analysisError: row.analysis_error || analysis?.automaticIssue,
+      analysisProgress: JSON.parse(row.analysis_progress), goals: JSON.parse(row.goals)?.join('\n') ?? '',
       evidence: analysis?.evidence, sourceDuration: analysis?.duration, sourceFileId: row.file_id,
       sources: sourceDetails(row, analysis).map(({id,name,duration,evidence}) => ({id,name,duration,evidence})),
       scenes: analysis?.steps?.map(({label, start, end, sourceId}) => ({label, start, end, sourceId})),
@@ -120,7 +123,7 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
     return db.prepare('SELECT * FROM recording_batch WHERE mode=? AND project_id=? ORDER BY created DESC LIMIT 30').all(mode, projectId).map(view);
   }
 
-  async function create(mode, body, {projectSnapshot,actor} = {}) {
+  async function create(mode, body, {projectSnapshot,actor,reusePending = false} = {}) {
     const ids = body.fileIds ?? [body.fileId];
     if (!uuid(body.id) || !Array.isArray(ids) || !ids.length || ids.length > maxSources || !ids.every(uuid) || new Set(ids).size !== ids.length) {
       fail(400, `请选择 1 至 ${maxSources} 个有效且不重复的源视频。`);
@@ -144,8 +147,15 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
       .filter(key => facts[key] !== undefined).map(key => [key, facts[key]]));
     const language = body.language ?? 'auto';
     if (!['auto', 'zh-CN', 'en'].includes(language)) fail(422, '请选择跟随原片、简体中文或英语旁白。');
+    const encodedGoals = JSON.stringify(goals);
+    if (reusePending) {
+      const encodedIds = JSON.stringify(ids);
+      const duplicate = activeAnalyses.all(mode, selected.id).find(row =>
+        row.goals === encodedGoals && (row.language ?? 'auto') === language && JSON.stringify(sourceFiles(row).map(item => item.id)) === encodedIds);
+      if (duplicate) return view(duplicate);
+    }
     db.prepare(`INSERT INTO recording_batch(id,mode,project_id,file_id,file_name,created,stage,goals,project_snapshot,language,source_files) VALUES (?,?,?,?,?,?,'queued',?,?,?,?)`)
-      .run(body.id, mode, selected.id, primary.id, primary.name, Date.now(), JSON.stringify(goals), JSON.stringify(snapshot), language,
+      .run(body.id, mode, selected.id, primary.id, primary.name, Date.now(), encodedGoals, JSON.stringify(snapshot), language,
         ids.length > 1 ? JSON.stringify(files.map(({id,name}) => ({id,name}))) : null);
     usage?.(mode,'productionRequested',{projectId:selected.id,productionId:body.id},{actor,source:'recording'},'recording:'+body.id);
     return view(find(mode, body.id));
@@ -349,14 +359,19 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
       const pending = analysisWork.get();
       if (!pending) return;
       busy = true;
-      db.prepare("UPDATE recording_batch SET stage='analyzing' WHERE id=?").run(pending.id);
       const started=Date.now(),context={projectId:pending.project_id,productionId:pending.id};
       let status='failed';
       try {
-        const files = await Promise.all(sourceFiles(pending).map(item => file(item.id)));
+        const sources = sourceFiles(pending);
+        const onProgress = (phase, completed = 0) => storeProgress.run(
+          JSON.stringify({ phase, completed, total: sources.length, updatedAt: Date.now() }), pending.id);
+        db.prepare("UPDATE recording_batch SET stage='analyzing' WHERE id=?").run(pending.id);
+        onProgress('checking');
+        const files = await Promise.all(sources.map(item => file(item.id)));
         const analysis = await analyze(files.length === 1 ? files[0].path : files, join(batchPath(pending.id), 'analysis'), { mode: pending.mode, goals: JSON.parse(pending.goals),
-          project: JSON.parse(pending.project_snapshot), language: pending.language ?? 'auto', workflow: true,
+          project: JSON.parse(pending.project_snapshot), language: pending.language ?? 'auto', workflow: true, onProgress,
           usage:(kind,detail)=>usage?.(pending.mode,kind,context,detail) });
+        onProgress('saving', sources.length);
         for (const source of files) {
           if (!(source.size > 0)) continue;
           const hash = createHash('sha256');
@@ -371,14 +386,18 @@ export function createRecordingJobs(db, { directory, file, project, analyze = an
         try {
           for (const draft of drafts) insertDraft.run(pending.id, randomUUID(), JSON.stringify(draft));
           const { drafts: suggestions, ...metadata } = analysis;
-          db.prepare("UPDATE recording_batch SET stage='ready', analysis=? WHERE id=?").run(JSON.stringify(metadata), pending.id);
+          db.prepare("UPDATE recording_batch SET stage='ready', analysis=?, analysis_progress=NULL WHERE id=?").run(JSON.stringify(metadata), pending.id);
           db.exec('COMMIT');
           status='completed';
         } catch (error) { db.exec('ROLLBACK'); throw error; }
       } catch (error) {
         db.prepare("UPDATE recording_batch SET stage='failed', analysis_error=? WHERE id=?").run(
           error.status ? error.message : '原片分析失败，请检查文件或重新上传。', pending.id);
-      } finally { usage?.(pending.mode,'recordingAnalysis',context,{status,seconds:(Date.now()-started)/1000});busy = false; }
+        console.error(`Recording analysis failed (${pending.id}):`, error.status || error.code || error.name);
+      } finally {
+        busy = false;
+        usage?.(pending.mode,'recordingAnalysis',context,{status,seconds:(Date.now()-started)/1000});
+      }
       return;
     }
     busy = true;

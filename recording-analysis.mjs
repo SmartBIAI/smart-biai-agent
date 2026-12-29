@@ -582,15 +582,17 @@ function hasNarrationLanguage(draft, language) {
 }
 
 async function analyzeRecordingSet(files, directory, options) {
-  const { goals = [], project, language = 'auto', planDrafts } = options;
+  const { goals = [], project, language = 'auto', planDrafts, onProgress } = options;
   const metadata = await Promise.all(files.map(file => recordingMetadata(file.path, true)));
   const duration = metadata.reduce((sum, item) => sum + sourceMetadata(item, 1).duration, 0);
   if (duration > 360) throw Object.assign(new Error('同一批次的源视频总时长最多 6 分钟。'), { status: 422 });
   const analyzed = [];
   for (const [index, file] of files.entries()) {
+    onProgress?.('source', index);
     const result = await analyzeRecording(file.path, join(directory, file.id), { ...options, metadata: metadata[index], evidenceOnly: true });
     analyzed.push({ ...result, id: file.id, name: file.name });
   }
+  onProgress?.('drafts', files.length);
   const sources = analyzed.map(({ id, name, duration, wide, stream, evidence }) => ({ id, name, duration, wide, stream, evidence }));
   const requests = goals.slice(0, 1);
   const facts = draftInput(analyzed[0].inputs, requests, analyzed[0].wide, project).facts;
@@ -639,11 +641,12 @@ async function analyzeRecordingSet(files, directory, options) {
 export async function analyzeRecording(file, directory, options = {}) {
   if (Array.isArray(file)) return analyzeRecordingSet(file, directory, options);
   const { plan, planDrafts, workflow, goals = [], project, language = 'auto', includeFrames = false,
-    whisper = '', whisperModel, onTranscribe, evidenceOnly = false } = options;
+    whisper = '', whisperModel, onTranscribe, onProgress, evidenceOnly = false } = options;
   const metadata = options.metadata ?? await recordingMetadata(file, true);
   const { video, duration } = sourceMetadata(metadata, evidenceOnly ? 1 : 15);
   const base = { duration, stream: video.index, wide: video.width / video.height > 1.22 };
   await mkdir(directory, { recursive: true });
+  if (!evidenceOnly) onProgress?.('source', 0);
   const sceneScan = sceneChanges(file, directory, video).catch(() => []);
   const [speech, screen, transitions] = await Promise.all([
     transcribe(file, directory, duration, metadata.streams.find(stream => stream.codec_type === 'audio'), whisper || 'whisper-cli', whisperModel,onTranscribe),
@@ -657,6 +660,7 @@ export async function analyzeRecording(file, directory, options = {}) {
     return { ...base, evidence, automaticIssue: '没有提取到可用于分析的口述、画面文字或截图。请检查语音转写配置，或手动选段。' };
   }
   if (workflow) {
+    onProgress?.('drafts', 1);
     let answer, plannerIssue;
     const input = { ...draftInput(inputs, goals, base.wide, project), language };
     if (planDrafts) {

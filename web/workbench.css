@@ -646,6 +646,16 @@ body:has(.project-workflow[open]) { overflow:hidden; }
 .recording-toolbar { padding:0 20px 9px; display:flex; gap:9px; align-items:end; flex-wrap:wrap; }
 .recording-toolbar label { display:grid; gap:4px; min-width:0; max-width:100%; }
 .recording-toolbar select { max-width:min(460px,100%); text-overflow:ellipsis; }
+.recording-progress { display:grid; gap:6px; padding:12px 14px; border:1px solid var(--project-line,var(--line)); border-radius:10px; background:#f4f7fb; margin-block-end:10px; overflow-wrap:anywhere; }
+.recording-progress[hidden] { display:none; }
+.recording-progress p { margin:0; font-size:13px; color:var(--muted); }
+.recording-progress[data-stage="failed"] { background:#fff4f4; border-color:#f3d0d2; }
+.recording-progress[data-stage="failed"] strong { color:#a12d37; }
+.recording-progress-track { position:relative; height:4px; margin-block:2px; overflow:hidden; background:#e2ebfb; border-radius:4px; }
+.recording-progress-track::after { content:""; position:absolute; inset-block:0; left:0; width:35%; border-radius:inherit; background:var(--project-blue,#204da1); animation:progress 1.8s linear infinite; }
+.recording-batch-info { margin-block:6px 10px; overflow-wrap:anywhere; }
+.recording-batch-info summary { cursor:pointer; }
+@media (prefers-reduced-motion:reduce) { .recording-progress-track::after { animation:none; } }
 .recording-board-count,.recording-draft-heading h3 { margin:0; font-size:15px; }
 .recording-board-count small { color:var(--muted); font-weight:400; }
 .recording-draft-heading { border-top:1px solid var(--project-line); padding-top:11px; }

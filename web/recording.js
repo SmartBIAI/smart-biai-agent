@@ -1,5 +1,7 @@
 const labels = { draft: '待确认', queued: '等待处理', working: '制作中', completed: '已完成', failed: '制作失败' };
-const pending = batch => ['queued', 'analyzing'].includes(batch?.stage) || batch?.clips.some(clip => ['queued', 'working'].includes(clip.status));
+const analysisLabels = { queued: '等待分析', analyzing: '分析中', ready: '分析完成', failed: '分析失败' };
+const analyzing = batch => batch?.stage === 'queued' || batch?.stage === 'analyzing';
+const pending = batch => analyzing(batch) || batch?.clips.some(clip => ['queued', 'working'].includes(clip.status));
 const manualVoice = ':manual';
 
 function timecode(seconds) {
@@ -37,6 +39,7 @@ export function createRecordingControls({ document, request, upload, escape: esc
   let editing;
   let timer;
   let busy = false;
+  const submissions = new WeakMap();
 
   const visible = (current = state) => state === current && Boolean(current
     && (current.surface === dialog ? dialog.open : current.surface.isConnected));
@@ -61,13 +64,49 @@ export function createRecordingControls({ document, request, upload, escape: esc
       .map(([type, label]) => `<a class="button quiet" href="${esc(mediaUrl(batch, clip, type, revision) + '&download=1')}">下载 ${label}</a>`).join('');
   }
 
+  function renderProgress(surface, batch) {
+    const status = surface.querySelector('[data-recording-progress]');
+    const refresh = surface.querySelector('[data-recording-refresh]');
+    refresh.hidden = !batch && !state.historyError;
+    refresh.disabled = state.loading || Boolean(state.reading);
+    const progress = batch?.analysisProgress;
+    const files = batch?.sources ?? [];
+    const count = files.length || 1;
+    const draftCount = batch?.clips.filter(clip => clip.status === 'draft').length ?? 0;
+    const step = progress?.phase === 'source' ? `正在分析第 ${progress.completed + 1}/${count} 段原片 · ${files[progress.completed]?.name ?? batch.fileName}`
+      : { checking: '正在检查源视频。', drafts: '原片识别完成，正在整理选段和旁白。', saving: '正在保存分析结果。' }[progress?.phase] ?? '正在识别原片口述、字幕和画面。';
+    const inProgress = analyzing(batch);
+    const message = state.loading ? '正在读取制作批次…'
+      : !batch && state.historyError ? '暂时无法读取制作批次，请刷新状态。'
+      : batch?.stage === 'queued' ? `已收到 ${count} 段原片，正在等待服务器处理。`
+      : batch?.stage === 'analyzing' ? step
+      : batch?.stage === 'failed' ? batch.analysisError || '未能完成原片分析，请检查源视频后重试。'
+      : pending(batch) ? '正在制作已确认的成片。'
+      : batch?.analysisError || (draftCount ? `已准备 ${draftCount} 条成片草稿，可在「成片与草稿」核对后制作。`
+        : batch?.stage === 'ready' && !batch.clips.length ? '可添加自定义草稿并手动选段。' : '');
+    const title = inProgress || batch?.stage === 'failed' || batch?.stage === 'ready' && message && !pending(batch) ? analysisLabels[batch.stage] : '';
+    const markup = `${title ? `<strong>${esc(title)}</strong>` : ''}${message ? `<p>${esc(message)}</p>` : ''}
+      ${inProgress ? `<span class="recording-progress-track" aria-hidden="true"></span><p>可离开此页，处理会继续。回到同一项目可查看结果，草稿准备好后会自动显示。</p>` : ''}
+      ${state.refreshIssue ? '<p>暂时无法刷新，正在重试。页面显示的是上次读到的状态。</p>' : ''}`;
+    status.hidden = !message && !state.refreshIssue;
+    status.dataset.stage = batch?.stage ?? '';
+    if (state.progressMarkup !== markup) {
+      status.innerHTML = markup;
+      state.progressMarkup = markup;
+    }
+    const details = surface.querySelector('[data-recording-batch-info]');
+    details.hidden = !batch;
+    details.querySelector('[data-recording-batch-id]').textContent = batch?.id ?? '';
+    details.querySelector('[data-recording-progress-time]').textContent = progress?.updatedAt ? ` · 进度更新于 ${formatDate(progress.updatedAt)}` : '';
+  }
+
   function render() {
     if (!visible()) return;
     const {surface} = state;
     const board = surface !== dialog;
     const active = activeBatch();
     const select = surface.querySelector('[data-recording-select]');
-    const options = state.batches.map(batch => `<option value="${esc(batch.id)}">${esc(batch.fileName)}${batch.sources?.length > 1 ? ` 等 ${batch.sources.length} 段` : ''} · ${esc(formatDate(batch.created))}</option>`).join('');
+    const options = state.batches.map(batch => `<option value="${esc(batch.id)}">${esc(batch.fileName)}${batch.sources?.length > 1 ? ` 等 ${batch.sources.length} 段` : ''} · ${esc(formatDate(batch.created))}${analysisLabels[batch.stage] ? ` · ${analysisLabels[batch.stage]}` : ''}</option>`).join('');
     if (select.innerHTML !== options) select.innerHTML = options;
     select.hidden = state.batches.length === 0;
     if (active) select.value = active.id;
@@ -101,8 +140,10 @@ export function createRecordingControls({ document, request, upload, escape: esc
       const tab = state.tab === 'source';
       surface.querySelector('[data-recording-source]').hidden = !tab;
       content.hidden = tab;
-      surface.querySelector('[data-recording-filter]').hidden = tab || !active;
-      surface.querySelector('[data-recording-reanalyze]').hidden = !active?.sourceFileId;
+      surface.querySelector('[data-recording-filter]').hidden = tab || !active?.clips.length;
+      const reanalyze = surface.querySelector('[data-recording-reanalyze]');
+      reanalyze.hidden = !active?.sourceFileId || analyzing(active);
+      reanalyze.textContent = active?.stage === 'failed' ? '重试原片分析' : '重新分析原片';
       surface.querySelector('[data-recording-batch-label]').hidden = !active;
       surface.querySelectorAll('[data-recording-tab]').forEach(button => {
         const activeTab = state.tab === button.dataset.recordingTab;
@@ -112,17 +153,15 @@ export function createRecordingControls({ document, request, upload, escape: esc
       if (tab) renderSource(surface, active);
     }
     if (!content.hidden) {
-      const markup = !active ? '<p class="empty-note recording-empty">还没有制作记录。选用项目里的源视频，或上传新视频开始制作。</p>'
-        : `${board ? visibleCount : summary}${cards}${visibleDrafts ? summary + visibleDrafts : ''}${!clips.length && state.filter ? '<p class="empty-note recording-empty">当前批次没有符合此状态的成片。</p>' : ''}${footer}`;
+      const markup = !active ? (state.loading || state.historyError ? '' : '<p class="empty-note recording-empty">还没有制作记录。选用项目里的源视频，或上传新视频开始制作。</p>')
+        : `${board && clips.length ? visibleCount : board ? '' : summary}${cards}${visibleDrafts ? summary + visibleDrafts : ''}${!clips.length && state.filter ? '<p class="empty-note recording-empty">当前批次没有符合此状态的成片。</p>' : ''}${footer}`;
       if (state.clipMarkup !== markup) {
         content.innerHTML = markup;
         state.clipMarkup = markup;
       }
     }
     updateDraftCount();
-    surface.querySelector('[data-recording-progress]').textContent = pending(active) ?
-      active.analyzed ? '正在剪辑成片，稍后可回来查看。' : '正在分析原片口述、画面文字和画面变化。' :
-      active?.analysisError || (active?.stage === 'ready' && !active.clips.length ? '原片已分析，可以添加自定义草稿选段。' : '');
+    renderProgress(surface, active);
     const signal = active?.evidence;
     const sources = signal ? [signal.speech === 'used' && '原片口述', signal.subtitles > 0 && '视频内字幕', signal.captions > 0 && '画面文字',
       signal.changes > 0 && '画面切换', signal.frames > 0 && '原片截图'].filter(Boolean) : [];
@@ -132,7 +171,9 @@ export function createRecordingControls({ document, request, upload, escape: esc
       signal?.speech === 'disabled' ? '当前部署已关闭口述转写。' : '';
     if (sourceNote) sourceNote.textContent = [sources.length ? `本次分析参考了${sources.join('、')}。` : '', speechNote].filter(Boolean).join(' ');
     clearTimeout(timer);
-    if (pending(active)) timer = setTimeout(() => void refreshSelected(), 1800);
+    if (!state.reading && (pending(active) || state.refreshIssue)) {
+      timer = setTimeout(() => void refreshSelected(), state.refreshIssue ? 5000 : 2500);
+    }
   }
 
   function updateDraftCount() {
@@ -157,24 +198,29 @@ export function createRecordingControls({ document, request, upload, escape: esc
           next.revision === item.revision && order[next.status] < order[item.status] ||
           next.result?.revision === item.result?.revision && (next.review?.updated ?? 0) < (item.review?.updated ?? 0);
       });
-      if (!stale && !(previous.analyzed && !batch.analyzed)) current.batches[index] = batch;
+      if (!stale && !(previous.analyzed && !batch.analyzed) && !(previous.stage === 'failed' && analyzing(batch))) current.batches[index] = batch;
     }
   }
 
   async function refreshSelected() {
     const current = state;
     const id = current?.selected;
-    if (!id) return;
+    if (!visible(current) || current.reading === id) return;
+    if (!id) return loadHistory(current);
+    clearTimeout(timer);
+    current.reading = id;
+    renderProgress(current.surface, activeBatch());
     try {
       const batch = await request(`recordings/${id}`, undefined, current.mode);
       if (visible(current) && current.selected === id) {
         remember(current, batch);
-        render();
+        current.refreshIssue = false;
       }
-    } catch (failure) {
-      if (!visible(current) || current.selected !== id) return;
-      error(failure.message);
-      timer = setTimeout(() => void refreshSelected(), 5000);
+    } catch {
+      if (visible(current) && current.selected === id) current.refreshIssue = true;
+    } finally {
+      if (current.reading === id) current.reading = null;
+      if (visible(current) && current.selected === id) render();
     }
   }
 
@@ -190,7 +236,7 @@ export function createRecordingControls({ document, request, upload, escape: esc
       <p>${esc(selected?.name ?? batch.fileName)}${Number.isFinite(selected?.duration ?? batch.sourceDuration) ? ` · ${timecode(selected?.duration ?? batch.sourceDuration)}` : ''}</p>
       <div class="recording-source-player"><video controls playsinline preload="none" aria-label="原片" src="${esc(url)}"></video></div>
       <div class="detail-actions"><a class="button quiet" href="${esc(url + '&download=1')}">下载原片</a></div>
-      ${scenes.length ? `<h4>识别步骤</h4><ol class="recording-source-scenes">${scenes.map(scene => `<li><button type="button" class="text-button" data-source-scene="${scene.index}">${timecode(scene.start)}–${timecode(scene.end)}</button><span>${esc(scene.label)}</span></li>`).join('')}</ol>` : ''}`
+      ${scenes.length ? `<h4>识别步骤</h4><ol class="recording-source-scenes">${scenes.map(scene => `<li><button type="button" class="text-button" data-source-scene="${scene.index}">${timecode(scene.start)}–${timecode(scene.end)}</button><span>${esc(scene.label)}</span></li>`).join('')}</ol>` : batch.analyzed ? '<p class="field-note">这段原片暂无可展示的识别步骤。</p>' : ''}`
       : '<p class="empty-note recording-empty">选择制作批次后查看原片。</p>';
     if (state.sourceMarkup !== markup) {
       pauseMedia(panel);
@@ -211,7 +257,8 @@ export function createRecordingControls({ document, request, upload, escape: esc
     });
   }
 
-  const sharedStatus = `<p class="form-error" data-recording-error role="alert" hidden></p><p class="field-note" role="status" data-recording-progress></p><p class="field-note" data-recording-evidence></p>`;
+  const sharedStatus = `<p class="form-error" data-recording-error role="alert" hidden></p><div class="recording-progress" role="status" data-recording-progress hidden></div><p class="field-note" data-recording-evidence></p><details class="field-note recording-batch-info" data-recording-batch-info hidden><summary>批次信息</summary><code data-recording-batch-id></code><span data-recording-progress-time></span></details>`;
+  const refreshButton = '<button class="button quiet" type="button" data-recording-refresh hidden>刷新状态</button>';
   const player = `<div class="recording-player" data-recording-player hidden><h3></h3><video playsinline controls preload="metadata"></video></div>`;
   const sourceVideoSummary = '选择商品实拍、软件录屏、服务演示或游戏实机视频，按用途准备短片。';
   function sourceFields(project, batch) {
@@ -222,12 +269,12 @@ export function createRecordingControls({ document, request, upload, escape: esc
       <details class="recording-optional"${previous.length > 1 ? ' open' : ''}><summary>从项目中补充源视频</summary>
         ${files.map(file => `<label class="recording-choice"><input type="checkbox" name="extraProjectFile" value="${esc(file.id)}"${previous.slice(1).some(item => item.id === file.id) ? ' checked' : ''}>${esc(file.name)}</label>`).join('')}</details>` : ''}
       <label data-recording-upload>上传源视频<input type="file" name="recording" multiple accept="video/mp4,video/quicktime,.mp4,.mov"><small class="field-note">可合用最多 5 段 MP4 或 MOV，每段最多 100 MB、总时长最多 6 分钟。单段原片至少 15 秒，多段时每段至少 1 秒。</small></label>
-      <label>成片用途（可选）<textarea name="goals" rows="2" maxlength="600" placeholder="例如：用产品全貌、操作过程和效果特写制作一条产品介绍"></textarea><small class="field-note">多段原片推荐一条合辑。单段原片可每行填写一个用途。</small></label>
+      <label>成片用途（可选）<textarea name="goals" rows="2" maxlength="600" placeholder="例如：用产品全貌、操作过程和效果特写制作一条产品介绍">${esc(batch?.goals ?? '')}</textarea><small class="field-note">多段原片推荐一条合辑。单段原片可每行填写一个用途。</small></label>
       <label>旁白语言<select name="language">${[['auto','跟随原片'],['zh-CN','简体中文'],['en','英语']].map(([key, label]) => `<option value="${key}" ${key === batch?.language ? 'selected' : ''}>${label}</option>`).join('')}</select></label>`;
   }
 
   function newSource(batch) {
-    if (!visible() || state.surface === dialog || sourceDialog.open || busy) return;
+    if (!visible() || state.surface === dialog || sourceDialog.open || busy || analyzing(batch)) return;
     sourceDialog.innerHTML = `<header class="workflow-head"><div><h2 id="recording-source-title">${batch ? '重新分析原片' : '新建成片'}</h2><p>${esc(state.project.name)}</p></div><button class="button workflow-close" type="button" data-source-close aria-label="关闭">×</button></header>
       <form class="automation-form workflow-form" data-recording-form>
         <ol class="workflow-steps" aria-label="素材成片流程"><li class="current" aria-current="step"><span>1</span>选择源视频</li><li><span>2</span>核对成片草稿</li><li><span>3</span>制作所选视频</li></ol>
@@ -240,8 +287,9 @@ export function createRecordingControls({ document, request, upload, escape: esc
   }
 
   async function loadHistory(current) {
-    const progress = current.surface.querySelector('[data-recording-progress]');
-    progress.textContent = '读取成片记录…';
+    if (current.loading) return;
+    current.loading = true;
+    renderProgress(current.surface, activeBatch());
     try {
       const batches = await request(`projects/${current.project.id}/recordings`, undefined, current.mode);
       if (!visible(current)) return;
@@ -249,9 +297,12 @@ export function createRecordingControls({ document, request, upload, escape: esc
         if (!current.batches.some(item => item.id === batch.id)) current.batches.unshift(batch);
       }
       if (!current.batches.some(batch => batch.id === current.selected)) current.selected = batches[0]?.id ?? '';
-      render();
-    } catch (failure) {
-      if (visible(current)) { progress.textContent = ''; error(failure.message); }
+      current.historyError = false;
+    } catch {
+      current.historyError = true;
+    } finally {
+      current.loading = false;
+      if (visible(current)) render();
     }
   }
 
@@ -266,7 +317,7 @@ export function createRecordingControls({ document, request, upload, escape: esc
     const current = activate(dialog, project, mode, batchId);
     dialog.innerHTML = `<div class="detail-title"><h2 id="recording-title">素材成片</h2><button class="button quiet" data-recording-close>关闭</button></div><p class="field-note">${esc(project.name)} · ${sourceVideoSummary}</p>
       <form class="automation-form" data-recording-form>${sourceFields(project)}<div><button class="button primary" type="submit">分析源视频</button></div></form>
-      ${sharedStatus}<select aria-label="制作批次" data-recording-select hidden></select>
+      <div class="detail-actions"><select aria-label="制作批次" data-recording-select hidden></select>${refreshButton}</div>${sharedStatus}
       <div class="recording-clips" data-recording-clips></div>${player}`;
     if (!dialog.open) dialog.showModal();
     return loadHistory(current);
@@ -276,7 +327,7 @@ export function createRecordingControls({ document, request, upload, escape: esc
     if (state?.surface !== dialog) pauseMedia(state?.surface);
     const current = activate(surface, project, mode, batchId);
     surface.innerHTML = `<div class="recording-toolbar"><label data-recording-batch-label hidden>制作批次<select data-recording-select aria-label="制作批次" hidden></select></label>
-      <button class="button quiet" type="button" data-recording-reanalyze hidden>重新分析原片</button></div>
+      ${refreshButton}<button class="button quiet" type="button" data-recording-reanalyze hidden>重新分析原片</button></div>
       <div class="project-tabs" role="tablist" aria-label="素材成片内容">
         <button type="button" id="recording-tab-clips" role="tab" aria-selected="true" aria-controls="recording-board-clips" data-recording-tab="clips">成片与草稿</button>
         <button type="button" id="recording-tab-source" role="tab" aria-selected="false" tabindex="-1" aria-controls="recording-board-source" data-recording-tab="source">原片与分析</button>
@@ -315,6 +366,8 @@ export function createRecordingControls({ document, request, upload, escape: esc
     const files = [...form.elements.recording.files];
     const primary = form.elements.projectFile?.value;
     const additional = [...form.querySelectorAll('[name=extraProjectFile]:checked')].map(input => input.value).filter(id => id !== primary);
+    const goals = form.elements.goals.value;
+    const language = form.elements.language.value;
     const count = Number(Boolean(primary)) + additional.length + files.length;
     if (count < 1 || count > 5) { error('请选择 1 至 5 段源视频。', surface); return; }
     if (files.some(file => !file.size || file.size > 100 * 1024 * 1024)) { error('每段源视频须为 100 MB 以内的有效文件。', surface); return; }
@@ -326,15 +379,27 @@ export function createRecordingControls({ document, request, upload, escape: esc
     submit.disabled = true;
     submit.textContent = files.length ? '正在上传…' : '正在提交…';
     try {
-      const uploaded = [];
-      for (const file of files) uploaded.push((await upload(file)).id);
-      const ids = primary ? [primary, ...additional, ...uploaded] : [...uploaded.slice(0, 1), ...additional, ...uploaded.slice(1)];
-      const batch = await request('recordings', { id: crypto.randomUUID(), projectId: current.project.id,
-        ...(ids.length === 1 ? {fileId:ids[0]} : {fileIds:ids}), goals: form.elements.goals.value, language: form.elements.language.value }, current.mode);
+      const key = JSON.stringify([primary, additional, goals, language]);
+      let submission = submissions.get(form);
+      if (!submission || submission.key !== key || files.length !== submission.files.length || files.some((file, index) => file !== submission.files[index])) {
+        const uploaded = [];
+        for (const [index, file] of files.entries()) {
+          submit.textContent = `正在上传 ${index + 1}/${files.length}…`;
+          uploaded.push((await upload(file)).id);
+        }
+        const ids = primary ? [primary, ...additional, ...uploaded] : [...uploaded.slice(0, 1), ...additional, ...uploaded.slice(1)];
+        submission = { key, files, body: { id: crypto.randomUUID(), projectId: current.project.id,
+          ...(ids.length === 1 ? {fileId:ids[0]} : {fileIds:ids}), goals, language } };
+        submissions.set(form, submission);
+      }
+      submit.textContent = '正在提交分析…';
+      const batch = await request('recordings', submission.body, current.mode);
+      submissions.delete(form);
       if (visible(current)) {
         remember(current, batch);
         current.selected = batch.id;
         current.tab = 'clips';
+        current.refreshIssue = false;
         resetBatchOptions(current);
         form.reset();
         if (surface === sourceDialog) sourceDialog.close();
@@ -991,6 +1056,7 @@ export function createRecordingControls({ document, request, upload, escape: esc
     }
     if (!event.target.matches('[data-recording-select]')) return;
     state.selected = event.target.value;
+    state.refreshIssue = false;
     error('');
     stopPreview();
     resetBatchOptions(state);
@@ -1003,6 +1069,7 @@ export function createRecordingControls({ document, request, upload, escape: esc
     const current = state;
     if (!visible(current) || current.surface !== event.currentTarget) return;
     const batch = activeBatch();
+    if (event.target.closest('[data-recording-refresh]')) return refreshSelected();
     const tab = event.target.closest('[data-recording-tab]');
     if (tab) {
       current.tab = tab.dataset.recordingTab;
