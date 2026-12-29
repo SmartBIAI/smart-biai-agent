@@ -4,14 +4,16 @@
 
 ## 环境要求
 
-- Linux 服务器，安装 Docker Engine、Docker Compose V2 和 Git。
+- Linux 服务器，安装 Docker Engine、Docker Compose 和 Git。可以使用 Compose V2，也可以使用独立的 `docker-compose` 命令。
 - 一个可用的域名和 HTTPS 证书。
-- 服务器能够访问 npm 软件源、Smart BIAI 和所选 AI 服务。
+- 构建镜像时，服务器需要能访问 Docker Hub、Debian 软件源、npm、GitHub 和 Hugging Face。启动后需要能访问 Smart BIAI 和所选 AI 服务。
 - 当前用户有 Docker 使用权限，以及部署目录的读写权限。
 
 以下域名使用 `agent.example.com`，应用路径使用 `/smart-biai-agent/`，请将域名替换为自己的域名。路径与仓库自带的 Compose 和 Nginx 示例一致。
 
 ## 构建并准备配置
+
+当前 Dockerfile 使用常规多阶段构建语法。下载的模型、源代码和许可证会通过 `sha256sum` 校验，并设置文件读取权限。遇到 `Unknown flag: checksum`、`Unknown flag: chmod` 或 `Unknown instruction: CAT` 时，先在仓库目录执行 `git pull --ff-only`，获取更新后的构建文件再重试。
 
 ```sh
 git clone https://github.com/SmartBIAI/smart-biai-agent.git
@@ -151,6 +153,9 @@ curl -fsS http://127.0.0.1:4178/healthz
 
 | 现象 | 处理 |
 | --- | --- |
+| 构建提示 `Unknown flag: checksum` 或 `Unknown flag: chmod` | 在仓库目录执行 `git pull --ff-only`，再执行文档中的构建命令。新版构建文件使用 `sha256sum` 和常规权限设置。 |
+| 构建提示 `Unknown instruction: CAT` | 更新仓库中的 Dockerfile 后重试，配音命令脚本已改用常规 `RUN` 写入。 |
+| 下载模型或依赖超时 | 检查服务器能否访问报错中对应的 Docker Hub、Debian、npm、GitHub 或 Hugging Face 地址。也可使用已提供的离线镜像包部署。 |
 | 启动提示修改密码 | 替换 `.env` 中的密码占位符后重新启动。 |
 | Nginx 返回 502 | 检查容器状态、健康接口和代理目标端口。 |
 | 请求返回 403 | 检查公网域名、`BIAI_PUBLIC_ORIGIN` 和转发的 `Host` 是否一致。 |
