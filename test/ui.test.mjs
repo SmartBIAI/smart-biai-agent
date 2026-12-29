@@ -18,8 +18,9 @@ async function until(check, label) {
   throw new Error(`Timed out: ${label}`);
 }
 
-async function app({ agentReply, initialAccounts, initialPublications, initialGenerations, initialImages, initialConversations, agentPlanner, agentEnabled, initialTags, historyWorks = mockAccountWorks, mobile = false } = {}) {
+async function app({ agentReply, initialAccounts, initialPublications, initialGenerations, initialImages, initialConversations, agentPlanner, agentEnabled, initialTags, historyWorks = mockAccountWorks, mobile = false, savedMode = 'mock', publicDemo = false } = {}) {
   const { window } = new JSDOM('', { url: 'https://example.com/agent/', runScripts: 'outside-only', pretendToBeVisual: true });
+  if (savedMode !== null) window.sessionStorage.setItem('biai:/agent/-mode', savedMode);
   window.matchMedia = () => ({ matches: mobile, addEventListener() {} });
   window.HTMLDialogElement.prototype.showModal ||= function () { this.open = true; };
   window.HTMLDialogElement.prototype.close ||= function () { this.open = false; this.dispatchEvent(new window.Event('close')); };
@@ -40,7 +41,7 @@ async function app({ agentReply, initialAccounts, initialPublications, initialGe
   window.fetch = async (url, options = {}) => {
     const path = String(url).split('/api/')[1];
     const body = typeof options.body === 'string' ? JSON.parse(options.body) : options.body;
-    requests.push({ path, body });
+    requests.push({ path, body, mode: options.headers?.['X-BIAI-Mode'] });
     try {
       const workPage = path.match(/^accounts\/(\d+)\/works\?(.+)$/);
       const query = workPage && new URLSearchParams(workPage[2]);
@@ -64,6 +65,7 @@ async function app({ agentReply, initialAccounts, initialPublications, initialGe
   };
   const html = (await readFile(new URL('../web/index.html', import.meta.url), 'utf8')).replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '');
   window.document.write(html);
+  if (publicDemo) window.document.documentElement.dataset.publicDemo = 'true';
   const source = (await readFile(new URL('../web/app.js', import.meta.url), 'utf8'))
     .replace("import { normalizeGenerationIntent } from './generation-models.js';", '')
     .replace("import { accountCountry } from './account-properties.js';", '')
@@ -83,6 +85,26 @@ async function app({ agentReply, initialAccounts, initialPublications, initialGe
     },
     async close() { await wait(20); window.close(); tagDb.close(); } };
 }
+
+test('self-hosted workbench starts in live mode and respects an explicit switch to mock mode', async () => {
+  const ui = await app({ savedMode: null });
+  try {
+    const selector = ui.document.querySelector('#run-mode');
+    assert.equal(selector.value, 'live');
+    assert.equal(ui.requests.find(item => item.path === 'bootstrap').mode, 'live');
+    ui.change(selector, 'mock');
+    await until(() => ui.requests.some(item => item.path === 'bootstrap' && item.mode === 'mock') && !selector.disabled, 'mock workbench');
+    assert.equal(ui.window.sessionStorage.getItem('biai:/agent/-mode'), 'mock');
+  } finally { await ui.close(); }
+});
+
+test('static experience starts in mock mode even if live mode was previously saved', async () => {
+  const ui = await app({ savedMode: 'live', publicDemo: true });
+  try {
+    assert.equal(ui.document.querySelector('#run-mode').value, 'mock');
+    assert.equal(ui.requests.find(item => item.path === 'bootstrap').mode, 'mock');
+  } finally { await ui.close(); }
+});
 
 test('Agent image form supports model switching, explicit confirmation, preview and history', async () => {
   const ui = await app(); const { document } = ui;
@@ -312,6 +334,8 @@ test('account work sources share details and can reorder works while retaining t
     assert.equal(platformLink.href, socialUrl);
     assert.equal(platformLink.target, '_blank');
     assert.ok(platformLink.relList.contains('noopener'));
+    assert.ok(dialog.querySelector('.work-preview video[controls]'));
+    assert.doesNotMatch(dialog.textContent, /打开视频/);
     dialog.close();
     buttons()[1].click();
     await until(() => rows().length === 1 && rows()[0].textContent.includes(publication.title), 'workspace source only');
@@ -338,7 +362,8 @@ test('mobile account details navigate back to the same filtered list', async () 
     document.querySelector('[data-action="work-data"]').click();
     const details = document.querySelector('#account-data-dialog');
     assert.equal(details.dataset.kind, 'work');
-    assert.ok(details.querySelector('video'));
+    assert.ok(details.querySelector('video[controls]'));
+    assert.doesNotMatch(details.textContent, /打开视频/);
     details.close();
     document.querySelector('[data-action="back-accounts"]').click();
     await until(() => !document.querySelector('.shell.account-route-open'), 'returned to account list');

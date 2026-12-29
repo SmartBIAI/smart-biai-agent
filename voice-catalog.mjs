@@ -1,5 +1,5 @@
 const catalogUrl = 'https://docs.volcengine.com/docs/doubao-voice/tone-list-3?lang=zh';
-const catalogLimit = 4 * 1024 * 1024;
+const catalogLimit = 16 * 1024 * 1024;
 const languages = [
   ['zh', /中文|普通话|中英/], ['yue', /粤语/], ['en', /英语|英文|中英|美式|英式/], ['ja', /日文|日语/], ['ko', /韩语|韩文/],
   ['id', /印尼/], ['ms', /马来/], ['es', /西班牙|西语/], ['pt', /葡萄牙|葡语/], ['th', /泰语/], ['fr', /法语/], ['de', /德语/],
@@ -98,14 +98,20 @@ export function rankRecordingVoices(voices, project = {}, context = {}, preferre
 async function importPublicCatalog() {
   const response = await fetch(catalogUrl, { signal: AbortSignal.timeout(20_000), redirect: 'error' });
   if (!response.ok || !response.body) throw voiceError('无法访问豆包公开音色目录。');
-  const chunks = [];
+  const decoder = new TextDecoder();
+  const marker = 'window._ROUTER_DATA = ';
+  let html = '', from = -1, searchFrom = 0;
   let bytes = 0;
   for await (const chunk of response.body) {
     bytes += chunk.length;
-    if (bytes > catalogLimit) throw voiceError('豆包公开目录超出本次同步大小限制。');
-    chunks.push(chunk);
+    if (bytes > catalogLimit) throw voiceError('豆包公开音色页面超过同步读取上限，已保留本地列表。可稍后重试或手动填写音色 ID。');
+    const previousLength = html.length;
+    html += decoder.decode(chunk, { stream: true });
+    if (from < 0) from = html.indexOf(marker, Math.max(0, previousLength - marker.length));
+    if (from >= 0 && html.indexOf('</script>', Math.max(from + marker.length, searchFrom)) >= 0) break;
+    searchFrom = Math.max(0, html.length - '</script>'.length);
   }
-  return parseOfficialVoices(Buffer.concat(chunks).toString('utf8'));
+  return parseOfficialVoices(html + decoder.decode());
 }
 
 export function createVoiceCatalog(db, { download = importPublicCatalog, clock = Date.now } = {}) {

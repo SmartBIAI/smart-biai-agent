@@ -37,3 +37,42 @@ test('successful voice verification is scoped and a failed sync retains the last
   assert.equal(catalog.view('key-a').synced, 123);
   assert.equal(catalog.view('key-a').total, 1);
 });
+
+test('public sync accepts a page larger than 4 MiB and stops once the directory script is complete', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const bytes = new TextEncoder().encode(`<script>window._ROUTER_DATA = ${JSON.stringify({ loaderData: { doc: { curDoc: { MDContent: sample } } } })}</script>`);
+  const split = bytes.length - 4;
+  const chunks = [new TextEncoder().encode(' '.repeat(5 * 1024 * 1024)), bytes.slice(0, split), bytes.slice(split)];
+  let canceled = false, read = 0;
+  t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
+    pull(controller) {
+      if (read < chunks.length) controller.enqueue(chunks[read++]);
+      else assert.fail('The remaining page should not be downloaded after the directory.');
+    },
+    cancel() { canceled = true; }
+  }, { highWaterMark: 0 })));
+  const catalog = createVoiceCatalog(db);
+  await catalog.sync();
+  assert.equal(catalog.view().source, 'public');
+  assert.equal(catalog.view().total, 4);
+  assert.ok(canceled);
+});
+
+test('oversized official pages stop reading and retain the previous successful catalog', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const page = `<script>window._ROUTER_DATA = ${JSON.stringify({ loaderData: { doc: { curDoc: { MDContent: sample } } } })}</script>`;
+  t.mock.method(globalThis, 'fetch', async () => new Response(page));
+  const catalog = createVoiceCatalog(db, { clock: () => 123 });
+  await catalog.sync();
+  let canceled = false;
+  t.mock.method(globalThis, 'fetch', async () => new Response(new ReadableStream({
+    pull(controller) { controller.enqueue(new Uint8Array(1024 * 1024)); },
+    cancel() { canceled = true; }
+  }, { highWaterMark: 0 })));
+  await assert.rejects(catalog.sync(), /已保留本地列表/);
+  assert.ok(canceled);
+  assert.equal(catalog.view().synced, 123);
+  assert.equal(catalog.view().total, 4);
+});

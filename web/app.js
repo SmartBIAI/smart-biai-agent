@@ -48,6 +48,8 @@ const icons = {
 const icon = (name, size = 19) => `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round">${icons[name]}</svg>`;
 const appPath = new URL('.', import.meta.url).pathname;
 const conversationKey = appPath === '/' ? 'biai' : `biai:${appPath}`;
+const savedMode = sessionStorage.getItem(`${conversationKey}-mode`);
+const publicDemo = document.documentElement.dataset.publicDemo === 'true';
 const pages = { agent: '智能助手', accounts: '社媒账号', projects: '项目管理', campaigns: '推广计划', creation: '内容制作', automation: '自动化任务', tasks: '发布任务', settings: '连接设置' };
 const main = document.querySelector('#main');
 const navigation = document.querySelector('#navigation');
@@ -75,7 +77,7 @@ const state = {
   chat: [], drafts: new Map(), intentBusy: false, agentPending: false, formBusy: 0, uploadBusy: false, attachments: [], accountId: '', accountFilter: '', accountSearch: '',
   accountCountry: '', accountRows: 20, workTab: 'all', workOrder: 'newest', accountWorkPage: null, accountSync: null, socialSync: null, accountDetailOpen: false, accountBatch: false,
   taskTab: 'all', taskId: '', taskSearch: '', taskAccount: '', taskRows: 20, loaded: false,
-  mode: sessionStorage.getItem(`${conversationKey}-mode`) === 'live' ? 'live' : 'mock', issues: {},
+  mode: publicDemo || savedMode === 'mock' ? 'mock' : 'live', issues: {},
   history: [], conversation: null, historyBusy: false
 };
 let nextSocialRead = 0;
@@ -1116,9 +1118,9 @@ function loadAccountBatch(target) {
   } else if (target === 'works' && !state.accountWorkPage?.error) void loadAccountWorks();
 }
 
-function openAccountData(kind, title, content, openVideo = '') {
+function openAccountData(kind, title, content) {
   accountDataDialog.dataset.kind = kind;
-  accountDataDialog.innerHTML = `<div class="account-dialog-header"><h2 id="account-data-title">${esc(title)}</h2>${openVideo}<form method="dialog"><button class="icon-button" aria-label="关闭详情" autofocus><span class="dialog-close-icon">${icon('close',24)}</span><span class="dialog-back-icon">${icon('back',24)}</span></button></form></div>${content}`;
+  accountDataDialog.innerHTML = `<div class="account-dialog-header"><h2 id="account-data-title">${esc(title)}</h2><form method="dialog"><button class="icon-button" aria-label="关闭详情" autofocus><span class="dialog-close-icon">${icon('close',24)}</span><span class="dialog-back-icon">${icon('back',24)}</span></button></form></div>${content}`;
   accountDataDialog.showModal();
 }
 
@@ -1147,18 +1149,17 @@ function showAccountProfile(account) {
 function showWorkData(work) {
   if (!work) return;
   const account = findAccount(work.accountId || state.accountId);
-  const preview = work.videoUrl ? `<video controls playsinline preload="metadata" src="${esc(work.videoUrl)}"${work.thumbnailUrl ? ` poster="${esc(work.thumbnailUrl)}"` : ''} aria-label="视频预览"></video><p class="form-error" data-media-error hidden>浏览器未能加载视频，请检查网络或打开源链接。</p>` : `${thumbnail(work.thumbnailUrl)}<p class="field-note">暂无可播放的视频地址。</p>`;
-  const openVideo = work.videoUrl ? `<a class="work-open-video" href="${esc(work.videoUrl)}" rel="noreferrer" target="_blank">打开视频 ${icon('diagonal',16)}</a>` : '';
+  const preview = work.videoUrl ? `<video controls playsinline preload="metadata" src="${esc(work.videoUrl)}"${work.thumbnailUrl ? ` poster="${esc(work.thumbnailUrl)}"` : ''} aria-label="视频预览"></video><p class="form-error" data-media-error hidden>浏览器未能加载视频，请检查网络后重试。</p>` : `${thumbnail(work.thumbnailUrl)}<p class="field-note">暂无可播放的视频地址。</p>`;
   const taskLink = work.publicationId ? `<a class="text-button" href="#tasks/${encodeURIComponent(work.publicationId)}" data-work-task>查看任务详情</a>` : '';
   const platformLink = work.socialUrl ? `<a class="text-button work-platform-link" href="${esc(work.socialUrl)}" rel="noopener noreferrer" target="_blank">${account?.platform ? `在 ${esc(account.platform)} 查看` : '查看平台作品'} ${icon('diagonal',14)}</a>` : '';
   const metrics = (keys, group, symbols = false) => `<dl class="work-stat-group ${group}">${keys.map(key => `<div><dt>${symbols ? icon(workMetricIcons[key], 17) : ''}${key === 'views' ? '播放量' : workMetrics[key]}</dt><dd>${formatMetric(work.metrics?.[key], key)}</dd></div>`).join('')}</dl>`;
   openAccountData('work', '作品详情', `<div class="work-detail-layout"><div class="work-preview">${preview}</div><div class="work-detail-content">
-    <h4 class="work-detail-title">${esc(work.title || '未命名作品')}</h4><div class="work-detail-meta">${account ? `<span>${platformIcon(account.platform)} ${esc(account.name)}</span>` : ''}<span>${esc(workDate(work))}${work.ai === true ? ' · AI 生成' : ''}</span>${platformLink}${taskLink}${openVideo}</div>
+    <h4 class="work-detail-title">${esc(work.title || '未命名作品')}</h4><div class="work-detail-meta">${account ? `<span>${platformIcon(account.platform)} ${esc(account.name)}</span>` : ''}<span>${esc(workDate(work))}${work.ai === true ? ' · AI 生成' : ''}</span>${platformLink}${taskLink}</div>
     ${work.description ? `<p class="work-description">${esc(work.description)}</p>` : ''}
     ${metrics(['views', 'fullVideoWatchedRate', 'averageTimeWatched'], 'work-stat-primary')}
     <section><h4>互动数据</h4>${metrics(['likes','comments','shares','favorites'], 'work-stat-engagement', true)}</section>
     <section><h4>流量与转化</h4>${metrics(['reach','profileViews','newFollowers','websiteClicks','appDownloadClicks','totalTimeWatched'], 'work-stat-traffic')}</section>
-    </div></div><p class="work-stat-note">${state.mode === 'mock' ? '示例数据' : 'Smart BIAI 最近一次可用统计'} · — 表示暂无数据</p>`, openVideo);
+    </div></div><p class="work-stat-note">${state.mode === 'mock' ? '示例数据' : 'Smart BIAI 最近一次可用统计'} · — 表示暂无数据</p>`);
 }
 
 function empty(title, detail, symbol = 'search') {
