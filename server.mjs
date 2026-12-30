@@ -1636,7 +1636,10 @@ const assets = new Map([
   ['/publication-copy.js', ['publication-copy.js', 'text/javascript']],
   ['/automation.js', ['automation.js', 'text/javascript']]
 ]);
-const demoAssets = new Set(['/demo-assets/sample-video.mp4', '/demo-assets/sample-cover.jpg']);
+const loginMediaTypes = new Map([
+  ['/brand/public-sans.woff2', 'font/woff2'],
+  ['/demo-assets/sample-cover.jpg', 'image/jpeg']
+]);
 const publicAssets = new Map([
   ['/login', ['login.html', 'text/html']],
   ['/login.js', ['login.js', 'text/javascript']],
@@ -1670,8 +1673,11 @@ const server = createServer(async (request, response) => {
       return;
     }
     if (path === null) fail(404, '找不到这个页面。');
-    if (['GET', 'HEAD'].includes(request.method) && /^\/brand\/(?:biai-logo-(?:64|128|256|512)\.png|favicon\.ico)$/.test(path)) {
-      response.setHeader('Content-Type', path.endsWith('.ico') ? 'image/x-icon' : 'image/png');
+    const brandType = /^\/brand\/(?:biai-logo-(?:64|128|256|512)\.png|favicon\.ico)$/.test(path)
+      ? (path.endsWith('.ico') ? 'image/x-icon' : 'image/png')
+      : loginMediaTypes.get(path);
+    if (['GET', 'HEAD'].includes(request.method) && brandType) {
+      response.setHeader('Content-Type', brandType);
       response.setHeader('Cache-Control', 'public, max-age=86400');
       response.end(request.method === 'HEAD' ? undefined : readFileSync(new URL(`./web${path}`, import.meta.url)));
       return;
@@ -1775,7 +1781,7 @@ const server = createServer(async (request, response) => {
       const mime = asFile && ['copy','subtitles'].includes(type) ? 'text/plain; charset=utf-8' : undefined;
       return await sendMediaFile(request, response, { ...artifact, mime }, artifact.extension, disposition);
     }
-    if (['GET', 'HEAD'].includes(request.method) && demoAssets.has(path)) {
+    if (['GET', 'HEAD'].includes(request.method) && path === '/demo-assets/sample-video.mp4') {
       const file = fileURLToPath(new URL(`./web${path}`, import.meta.url));
       return await sendMediaFile(request, response, { path: file, size: (await stat(file)).size }, extname(file), 'inline');
     }

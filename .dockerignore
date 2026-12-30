@@ -54,6 +54,8 @@
 !web/brand/
 !web/brand/*.png
 !web/brand/favicon.ico
+!web/brand/public-sans.woff2
+!web/brand/public-sans-OFL.txt
 !web/demo-assets/
 !web/demo-assets/sample-video.mp4
 !web/demo-assets/sample-cover.jpg

@@ -3,6 +3,18 @@ const form = document.querySelector('#login-form');
 const password = document.querySelector('#password');
 const submit = document.querySelector('#login-submit');
 const error = document.querySelector('#login-error');
+const credentials = [form.elements.username, password];
+
+function clearError() {
+  error.hidden = true;
+  error.textContent = '';
+  for (const field of credentials) {
+    field.removeAttribute('aria-invalid');
+    field.removeAttribute('aria-describedby');
+  }
+}
+
+for (const field of credentials) field.addEventListener('input', clearError);
 
 document.querySelector('#password-toggle').addEventListener('click', event => {
   const button = event.currentTarget;
@@ -22,7 +34,7 @@ form.addEventListener('submit', async event => {
   if (submit.disabled || !form.reportValidity()) return;
   submit.disabled = true;
   submit.querySelector('span').textContent = '正在登录…';
-  error.hidden = true;
+  clearError();
   try {
     const next = new URLSearchParams(location.search).get('next') || appPath;
     const response = await fetch(`${appPath}auth/login`, {
@@ -30,6 +42,12 @@ form.addEventListener('submit', async event => {
       body: JSON.stringify({ username: form.elements.username.value.trim(), password: password.value, remember: form.elements.remember.checked, next: `${next}${location.hash}` })
     });
     const result = await response.json();
+    if (response.status === 401) {
+      for (const field of credentials) {
+        field.setAttribute('aria-invalid', 'true');
+        field.setAttribute('aria-describedby', error.id);
+      }
+    }
     if (!response.ok) throw new Error(result.error || '暂时无法登录，请稍后再试。');
     password.value = '';
     location.replace(result.redirect);

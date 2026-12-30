@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#5142df">
+  <meta name="theme-color" content="#f8f9fc">
   <meta name="biai-version" content="__BIAI_VERSION__">
   <title>登录 · Smart BIAI Agent</title>
   <link rel="icon" href="./brand/favicon.ico">
@@ -11,42 +11,84 @@
   <script type="module" src="./login.js"></script>
 </head>
 <body>
-  <main class="login-shell">
-    <section class="login-panel" aria-labelledby="login-title">
-      <a class="brand" href="https://www.biaibiai.com/" target="_blank" rel="noreferrer"><img class="brand-mark" src="./brand/biai-logo-64.png" srcset="./brand/biai-logo-128.png 2x" alt="" width="39" height="39"><span>BIAI Agent</span></a>
-      <div class="login-content">
-        <p class="eyebrow"><span></span>你的 AI 创作与社媒工作台</p>
-        <h1 id="login-title">欢迎回来<span class="title-dot">.</span></h1>
-        <p class="intro">登录工作台，让创意走向世界。</p>
-        <form id="login-form">
-          <div class="field"><label for="username">工作台账号</label><div class="input-wrap"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M5 21v-3a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v3"/></svg><input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="请输入账号" maxlength="64" required autofocus></div></div>
-          <div class="field"><label for="password">登录密码</label><div class="input-wrap"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg><input id="password" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" maxlength="2048" required><button class="password-toggle" type="button" id="password-toggle" aria-label="显示密码" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button></div></div>
-          <div class="form-options"><label class="remember"><input type="checkbox" id="remember" name="remember">保持登录 7 天</label><button type="button" class="help-toggle" id="help-toggle" aria-expanded="false" aria-controls="login-help">忘记密码？</button></div>
-          <p id="login-help" class="help-note" hidden>请联系工作台管理员重置访问密码。本工作台使用独立的访问账号。</p>
-          <p id="login-error" class="error" role="alert" hidden></p>
-          <button type="submit" class="submit" id="login-submit"><span>进入工作台</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
-          <noscript><p class="error">请启用浏览器 JavaScript 后登录。</p></noscript>
-        </form>
-        <p class="workspace-note"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6z"/><path d="m8 12 3 3 5-6"/></svg>独立部署 · 数据保存在你的工作空间</p>
-      </div>
-      <footer><span>Smart BIAI Agent · v__BIAI_VERSION__</span><a href="./tutorial.html" target="_blank" rel="noopener">使用教程 ↗</a><a href="https://github.com/SmartBIAI/smart-biai-agent" target="_blank" rel="noreferrer">开源项目 ↗</a></footer>
-    </section>
-    <aside class="story-panel" aria-label="工作台功能介绍">
-      <div class="story-grid" aria-hidden="true"></div>
-      <div class="story-content">
-        <p class="story-tag"><span></span>POWERED BY SMART BIAI OPENAPI</p>
-        <h2>从一句灵感，<br>到下一条好作品。</h2>
-        <p class="story-intro">AI 生图、视频创作与海外社媒发布，<br>在同一个对话中完成。</p>
-        <div class="workflow" aria-hidden="true">
-          <div class="prompt-bubble"><span class="spark">✦</span><span>为我的产品，创作新的可能</span><span class="bubble-send">↗</span></div>
-          <div class="workflow-line"></div>
-          <div class="workflow-card"><div class="card-icon image-icon"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="9" cy="9" r="2"/><path d="m3 17 5-5 4 4 3-3 6 6"/></svg></div><div><small>01 / CREATE</small><h3>把想法变成画面</h3><p>参考图创作 · 多模型选择</p></div><span class="card-status">AI 生图</span></div>
-          <div class="workflow-line short"></div>
-          <div class="workflow-card video-card"><div class="card-icon video-icon"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="14" rx="3"/><path d="m16 10 5-3v10l-5-3"/></svg></div><div><small>02 / BRING TO LIFE</small><h3>让故事动起来</h3><p>视频生成 · 在线预览</p></div><span class="card-status">AI 视频</span></div>
-          <div class="workflow-line short"></div>
-          <div class="publish-chip"><span class="check">✓</span><span>确认作品，发布到世界</span><span class="platforms">♪ &nbsp; ▶ &nbsp; ◎</span></div>
+  <main class="shell">
+    <section class="access" aria-labelledby="login-title">
+      <header class="access-header">
+        <a class="brand" href="https://www.biaibiai.com/" target="_blank" rel="noopener noreferrer">
+          <img src="./brand/biai-logo-128.png" width="38" height="38" alt="">
+          <span>BIAI Agent</span>
+        </a>
+        <a class="tutorial" href="./tutorial.html" target="_blank" rel="noopener noreferrer">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6c-2.4-1.7-5.4-2.3-9-1.7v14c3.6-.6 6.6 0 9 1.7 2.4-1.7 5.4-2.3 9-1.7v-14c-3.6-.6-6.6 0-9 1.7zM12 6v14"/></svg>
+          使用教程
+        </a>
+      </header>
+      <div class="access-main">
+        <div class="sign-in">
+          <h1 id="login-title">登录工作台</h1>
+          <p class="intro desktop-intro">使用管理员提供的工作台账号登录。</p>
+          <p class="intro mobile-intro">用 BIAI Agent 制作出海营销内容。</p>
+          <form id="login-form" method="post" action="./auth/login">
+            <div class="field">
+              <label for="username">工作台账号</label>
+              <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="请输入账号" maxlength="64" required>
+            </div>
+            <div class="field">
+              <label for="password">登录密码</label>
+              <div class="password-wrap">
+                <input id="password" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" maxlength="2048" required>
+                <button class="password-toggle" id="password-toggle" type="button" aria-label="显示密码" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+                  <svg class="hide-eye" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18M10.5 10.5a2.1 2.1 0 0 0 3 3M6.5 6.5C3.6 8.6 2 12 2 12s3.5 7 10 7a10 10 0 0 0 4.9-1.3M10 5.2c.65-.13 1.3-.2 2-.2 6.5 0 10 7 10 7a17 17 0 0 1-2.6 3.5"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="options">
+              <label class="remember"><input id="remember" name="remember" type="checkbox">保持登录 7 天</label>
+              <button type="button" class="help-toggle" id="help-toggle" aria-expanded="false" aria-controls="login-help">忘记密码？</button>
+            </div>
+            <p class="help" id="login-help" hidden>请联系工作台管理员重置密码。</p>
+            <p class="error" id="login-error" role="alert" hidden></p>
+            <button class="submit" id="login-submit" type="submit"><span>进入工作台</span></button>
+            <noscript><p class="error">请启用浏览器 JavaScript 后登录。</p></noscript>
+          </form>
         </div>
-        <div class="story-bottom"><span>创作由 AI 协助，每次生成与发布由你确认。</span><a href="https://developer.biaibiai.com/docs" target="_blank" rel="noreferrer">了解 OpenAPI ↗</a></div>
+      </div>
+      <footer class="access-footer">
+        <span>Smart BIAI Agent</span>
+        <nav aria-label="项目链接">
+          <a href="https://github.com/SmartBIAI/smart-biai-agent" target="_blank" rel="noopener noreferrer">开源项目</a>
+          <a href="https://developer.biaibiai.com/docs" target="_blank" rel="noopener noreferrer">OpenAPI 文档</a>
+        </nav>
+      </footer>
+    </section>
+    <aside class="example" aria-labelledby="example-title">
+      <div class="example-content">
+        <h2 id="example-title">用 AI 制作出海营销内容</h2>
+        <p class="example-intro">说清你要推广什么，Agent 结合项目资料，帮你想创意、写文案、制作视频。</p>
+        <figure class="sample" aria-label="面向美国市场的马克杯短片创作示例">
+          <div class="conversation">
+            <div class="brief">
+              <h3>你的创作需求</h3>
+              <p>用马克杯项目资料，为美国市场做一条英文产品短片。</p>
+            </div>
+            <div class="draft">
+              <div class="draft-heading">
+                <img src="./brand/biai-logo-128.png" alt="" width="26" height="26">
+                <h3>BIAI Agent</h3>
+              </div>
+              <dl>
+                <div><dt>创意方向</dt><dd>在晨光中拍摄杯身和杯柄特写，展示陶瓷质感。</dd></div>
+                <div><dt>英文营销文案</dt><dd class="draft-line" lang="en">A little more warmth in your morning.</dd></div>
+              </dl>
+            </div>
+          </div>
+          <div class="sample-work">
+            <img src="./demo-assets/sample-cover.jpg" alt="阳光照在木桌上的陶瓷马克杯" width="496" height="864">
+            <div class="sample-caption"><span>成片示例</span><strong>晨光下的马克杯</strong><small>9:16 · 4 秒</small></div>
+          </div>
+        </figure>
+        <p class="publishing">成片可一键分发到TikTok、YouTube、Instagram和Facebook，也可通过推广计划按期自动发布。</p>
       </div>
     </aside>
   </main>

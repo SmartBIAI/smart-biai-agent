@@ -97,7 +97,9 @@ test('subpath login serves assets, authorizes cookies and logs out without a bro
   const loginPage = await fetch(`${url}/login`);
   assert.equal(loginPage.status, 200);
   const loginHtml = await loginPage.text();
-  assert.match(loginHtml, /欢迎回来/);
+  assert.match(loginHtml, /登录工作台/);
+  assert.match(loginHtml, /用 AI 制作出海营销内容/);
+  assert.match(loginHtml, /成片可一键分发到TikTok、YouTube、Instagram和Facebook，也可通过推广计划按期自动发布。/);
   assert.match(loginHtml, /href="\.\/tutorial\.html"/);
   assert.equal(loginPage.headers.get('cache-control'), 'no-store');
   for (const asset of ['login.css', 'login.js']) assert.equal((await fetch(`${url}/${asset}`)).status, 200);
@@ -127,7 +129,13 @@ test('subpath login serves assets, authorizes cookies and logs out without a bro
   assert.equal((await fetch(`${url}/tutorial.html`, { method: 'HEAD' })).status, 200);
   assert.equal((await fetch(`${url}/brand/biai-logo-128.png`, { method: 'HEAD' })).headers.get('content-type'), 'image/png');
   assert.equal((await fetch(`${url}/brand/favicon.ico`)).headers.get('content-type'), 'image/x-icon');
-  for (const asset of ['app.js', 'api/bootstrap', 'api/accounts', 'api/accounts/101/works']) assert.equal((await fetch(`${url}/${asset}`)).status, 401);
+  for (const [asset, type] of [['brand/public-sans.woff2', 'font/woff2'], ['demo-assets/sample-cover.jpg', 'image/jpeg']]) {
+    const result = await fetch(`${url}/${asset}`);
+    assert.equal(result.status, 200);
+    assert.equal(result.headers.get('content-type'), type);
+    assert.ok((await result.arrayBuffer()).byteLength);
+  }
+  for (const asset of ['app.js', 'api/bootstrap', 'api/accounts', 'api/accounts/101/works', 'demo-assets/sample-video.mp4']) assert.equal((await fetch(`${url}/${asset}`)).status, 401);
   const authenticate = (body, headers = {}) => fetch(`${url}/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin, ...headers }, body: JSON.stringify(body) });
   assert.equal((await authenticate({ username, password }, { Origin: 'https://evil.example' })).status, 403);
   assert.equal((await authenticate({ username, password: 'wrong' })).status, 401);
