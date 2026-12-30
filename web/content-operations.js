@@ -55,13 +55,12 @@ export function createContentControls({document,main,context,request,notify,esca
     ].filter(Boolean);
   }
   const usageNote='<p class="field-note">费用估算使用部署者设置的单价。服务商未返回金额时保留原始用量。</p>';
-  function usageReport(usage,showRows=true){
+  function usageReport(usage){
     if(!usage||!Object.keys(usage.totals).length)return '<p class="field-note">暂无用量记录。</p>';
     const rows=totals=>Object.entries(totals).map(([kind,item])=>[usageLabels[kind]||kind,[item.count+' 次',...usageMeasures(item)].join(' · ')]);
     return `<details class="project-evidence"><summary>制作、分发和用量记录</summary>
       ${details(rows(usage.totals))}
       ${Object.entries(usage.periods).filter(([period])=>Number(period)>0).map(([period,totals])=>`<details><summary>第 ${esc(period)} 期用量</summary>${details(rows(totals))}</details>`).join('')}
-      ${showRows?`<details><summary>最近操作</summary>${usage.rows.filter(row=>row.actor||row.note).slice(0,20).map(row=>`<p>${esc(usageLabels[row.kind]||row.kind)} · ${esc(row.actor||'')} · ${esc(formatDate(row.at))}${row.note?` · ${esc(row.note)}`:''}</p>`).join('')||'<p class="field-note">暂无人工操作记录。</p>'}</details>`:''}
       ${usageNote}</details>`;
   }
   const fileChips=items=>items?.length?`<div class="content-files">${items.map(item=>`<span class="attachment-chip">${esc(item.name||item.id)}${item.type?` · ${esc(item.type)}`:''}</span>`).join('')}</div>`:'<p class="muted">未添加素材</p>';
@@ -74,6 +73,7 @@ export function createContentControls({document,main,context,request,notify,esca
     dialog.classList.toggle('project-workflow',Boolean(layout));
     dialog.classList.toggle('campaign-workflow',layout?.wide===true);
     dialog.classList.toggle('workflow-compact',layout?.compact===true);
+    dialog.classList.toggle('project-usage-dialog',layout?.projectUsage===true);
     dialog.innerHTML=layout?`<header class="workflow-head"><div><h2 id="content-dialog-title" tabindex="-1">${title}</h2>${layout.subtitle?`<p>${esc(layout.subtitle)}</p>`:''}</div>
       <button type="button" class="button workflow-close" aria-label="关闭" data-content-action="close">×</button></header>${html}`:
       `<div class="detail-title"><h2 id="content-dialog-title">${title}</h2>${button('close','关闭')}</div>${html}${dialogError}`;
@@ -304,8 +304,7 @@ export function createContentControls({document,main,context,request,notify,esca
           ['单条积分上限',plan.maxCredits],['计划总积分上限',plan.totalCredits]])}</section>`:''}
     </div>`;
   }
-  function campaignUsage(plan){
-    const usage=plan.usage;
+  function usageCards(usage,metrics,scope){
     const hasUsage=usage&&Object.keys(usage.totals).length;
     const totalsList=totals=>`<ul class="campaign-usage-list">${Object.entries(totals).map(([kind,item])=>{
       const measures=usageMeasures(item);
@@ -315,12 +314,10 @@ export function createContentControls({document,main,context,request,notify,esca
     const periods=Object.entries(usage?.periods||{}).filter(([period])=>Number(period)>0);
     const activity=usage?.rows.filter(row=>row.actor||row.note).slice(0,20)||[];
     return `<div class="campaign-usage">
-      <section aria-labelledby="campaign-usage-heading"><h3 id="campaign-usage-heading">用量概览</h3>
-        <dl class="campaign-metrics">${[['已启动排期',`${plan.executed} / ${plan.totalSlots}`],
-          ['计划制作分组',plan.productionCount],['已有成片版本',plan.completedProductions],['账号分发记录',plan.distributionAttempts],
-          ['视频积分预留',plan.totalCredits!=null?`${plan.reservedCredits} / ${plan.totalCredits}`:null]]
-          .filter(([,value])=>value!=null).map(([label,value])=>`<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>
-      </section><section class="campaign-info-card" aria-labelledby="campaign-usage-categories"><h3 id="campaign-usage-categories">分类用量</h3>
+      <section aria-labelledby="${scope}-heading"><h3 id="${scope}-heading">用量概览</h3>
+        <dl class="campaign-metrics">${metrics.filter(([,value])=>value!=null)
+          .map(([label,value])=>`<div><dt>${label}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>
+      </section><section class="campaign-info-card" aria-labelledby="${scope}-categories"><h3 id="${scope}-categories">分类用量</h3>
         ${hasUsage?totalsList(usage.totals)+usageNote:'<p class="field-note">暂无用量记录。</p>'}</section>
       ${periods.length?`<details class="campaign-info-card campaign-usage-disclosure"><summary>分期用量 <small>${periods.length} 期</small></summary>
         <div class="campaign-usage-periods">${periods.map(([period,totals])=>`<details><summary>第 ${esc(period)} 期</summary>${totalsList(totals)}</details>`).join('')}</div></details>`:''}
@@ -329,6 +326,11 @@ export function createContentControls({document,main,context,request,notify,esca
           <div class="campaign-usage-title"><strong>${esc(usageLabels[row.kind]||row.kind)}</strong><small>${esc(formatDate?.(row.at))}</small></div>
           ${row.actor||row.note?`<p>${esc([row.actor,row.note].filter(Boolean).join(' · '))}</p>`:''}</li>`).join('')}</ul>`:'<p class="field-note">暂无人工操作记录。</p>'}</details>`:''}
     </div>`;
+  }
+  function campaignUsage(plan){
+    return usageCards(plan.usage,[['已启动排期',`${plan.executed} / ${plan.totalSlots}`],
+      ['计划制作分组',plan.productionCount],['已有成片版本',plan.completedProductions],['账号分发记录',plan.distributionAttempts],
+      ['视频积分预留',plan.totalCredits!=null?`${plan.reservedCredits} / ${plan.totalCredits}`:null]],'campaign-usage');
   }
   function renderCampaignDetail(panel,plan){
     const waiting=plan.runs.filter(run=>run.reviewable);
@@ -1090,7 +1092,7 @@ export function createContentControls({document,main,context,request,notify,esca
       ${item.facts?`<p class="content-copy">${esc(item.facts)}</p>`:''}
       ${item.intake?details([['资料来源',item.intake.sources.map(source=>source.name).join('、')],
         ['待补或待核对',item.intake.fields.filter(field=>['missing','check'].includes(field.status)).map(field=>field.label).join('、')]]):''}
-      ${item.usage?usageReport(item.usage,false):''}
+      ${item.usage?usageReport(item.usage):''}
       ${(item.runs||[]).map(run=>{
         const next=run.recoverGeneration?'可重做视频':run.retryable?'可重试分发':run.canReplaceMedia?'可换片':run.status==='unknown'?'先核对原任务':'';
         return `<p><a class="text-button" href="#automation/${esc(run.ruleId)}/${esc(run.id)}">${esc(run.theme)} · ${esc(accountName(run.accountId))} · ${esc(statusLabels[run.status]||run.status)}</a>
@@ -1187,8 +1189,24 @@ export function createContentControls({document,main,context,request,notify,esca
     }
     if(action==='project-usage'){
       const mode=context().mode;
-      const usage=await request('campaigns/usage?projectId='+encodeURIComponent(id),undefined,mode);
-      if(mode===context().mode)show('项目用量',usageReport(usage));
+      const project=projects.find(item=>item.id===id);
+      if(!project)return;
+      control.setAttribute('aria-busy','true');
+      control.disabled=true;
+      try{
+        const usage=await request('campaigns/usage?projectId='+encodeURIComponent(id),undefined,mode);
+        if(mode!==context().mode||context().page!=='projects'||!control.isConnected)return;
+        const totals=usage.totals;
+        const metrics=[['关联计划',campaigns.filter(plan=>plan.projectId===id).length],
+          ['原片分析',totals.recordingAnalysis?.count??0],['成片渲染',totals.render?.count??0],['账号排期',totals.distribution?.count??0]];
+        control.disabled=false;
+        show('项目用量',`<div class="workflow-body">${usageCards(usage,metrics,'project-usage')}</div>`,
+          {subtitle:project.name,projectUsage:true});
+        opener=control;
+      }finally{
+        control.disabled=false;
+        control.removeAttribute('aria-busy');
+      }
       return;
     }
     if(action==='copy'){

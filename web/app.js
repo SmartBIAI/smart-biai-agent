@@ -440,30 +440,44 @@ function heading(title, subtitle) {
 }
 
 const prompts = [
-  ['accounts', '查询社媒账号', '查询美国区的 TikTok 账号'],
-  ['video', '生成 AI 视频', '生成一支 6 秒竖屏的陶瓷马克杯产品视频'],
-  ['image', '生成 AI 图片', '生成一张简洁的陶瓷马克杯产品海报'],
-  ['tasks', '安排作品发布', '生成一支 6 秒竖屏的陶瓷马克杯产品视频，明早 9 点发到品牌主号'],
-  ['projects','管理项目资料','帮我创建一个新的产品推广项目'],
-  ['campaigns','制定推广计划','请帮我根据项目资料制定一个推广计划']
+  ['accounts', '查询社媒账号', '查询美国区的 TikTok 账号', '按地区或平台查找'],
+  ['video', '生成 AI 视频', '生成一支 6 秒竖屏的陶瓷马克杯产品视频', '描述想要的镜头'],
+  ['image', '生成 AI 图片', '生成一张简洁的陶瓷马克杯产品海报', '制作海报或参考图'],
+  ['tasks', '安排作品发布', '生成一支 6 秒竖屏的陶瓷马克杯产品视频，明早 9 点发到品牌主号', '确认账号和时间'],
+  ['projects', '管理项目资料', '帮我创建一个新的产品推广项目', '整理产品信息和素材'],
+  ['campaigns', '制定推广计划', '请帮我根据项目资料制定一个推广计划', '按项目规划内容节奏']
 ];
 
 function renderAgent() {
   main.innerHTML = `<section class="agent-page">
-    <div class="agent-header"><div class="agent-actions"><label class="history-control">${icon('clock',20)}<select id="conversation-history" aria-label="历史对话"></select></label><button class="button quiet" data-action="new-chat" aria-label="新对话">${icon('plus', 19)}<span>新对话</span></button></div></div>
+    <header class="agent-header">
+      <div class="agent-intro" hidden><h1>开始一项社媒运营任务</h1><p>查询社媒账号、整理项目资料、制作内容或安排发布。</p></div>
+      <div class="agent-actions"><label class="history-control">${icon('clock',20)}<select id="conversation-history" aria-label="历史对话"></select></label><button class="button quiet" data-action="new-chat" aria-label="新对话">${icon('plus', 19)}<span>新对话</span></button></div>
+    </header>
     ${state.issues.ai ? `<div class="agent-issue" role="status">${esc(state.issues.ai)} <a href="#settings">连接设置</a></div>` : ''}
-    <div class="agent-intro" hidden><div class="welcome-mark"><img src="${appPath}brand/biai-logo-256.png" srcset="${appPath}brand/biai-logo-512.png 2x" width="142" height="142" alt=""></div><h1>今天想做什么？</h1></div>
     <div class="chat-scroll" id="chat-scroll" aria-live="polite"></div>
     <div class="composer-wrap"><div id="attached"></div><p id="upload-status" class="field-note" role="status" hidden></p>
     <input type="file" id="attachment-files" accept=".jpg,.jpeg,.png,.webp,.avif,.mp4,.mov,.mp3,.wav,.docx,.pdf,.md,.markdown,.txt" multiple hidden>
     <form id="composer" class="composer">
-      <textarea name="message" rows="2" maxlength="2000" aria-label="给 BIAI Agent 发消息" placeholder="描述你的任务，或上传素材…" aria-describedby="composer-tab-hint"></textarea>
+      <textarea name="message" rows="2" maxlength="2000" aria-label="给 BIAI Agent 发消息" placeholder="描述任务，或添加图片、视频和文档…" aria-describedby="composer-tab-hint"></textarea>
       <div class="composer-actions"><button type="button" data-action="upload" class="attach" title="上传图片、视频、音频或项目文档" aria-label="添加文件">${icon('clip', 21)}<span>添加文件</span></button>
       <span id="composer-tab-hint" class="tab-hint">按 <kbd>Tab</kbd> 填入示例</span>
-      <button class="send" aria-label="发送消息" title="发送消息">${icon('send', 23)}</button></div>
-    </form></div>
-    <div class="agent-shortcuts" hidden><div class="prompt-grid">${prompts.map(([symbol, title, message]) => `<button class="prompt" data-action="prompt" data-prompt-kind="${symbol}" data-message="${esc(message)}"><span class="prompt-icon">${icon(symbol,23)}</span><strong>${title}</strong>${icon('diagonal', 17)}</button>`).join('')}</div><div id="agent-recent"></div></div>
-    <p class="compose-foot">${state.mode === 'live' ? '真实模式下，生成和发布需要分别确认。' : '模拟模式下，生成和发布不会实际执行'}</p>
+      <button class="send" aria-label="发送消息" title="发送消息"><span>发送</span>${icon('send', 18)}</button></div>
+    </form><p class="compose-foot">${icon('info', 14)}${state.mode === 'live' ? '生成和发布需要分别确认。' : '模拟模式不会实际执行生成或发布。'}</p></div>
+    <section class="agent-shortcuts" aria-labelledby="agent-shortcuts-title" hidden>
+      <div class="agent-section-title"><h2 id="agent-shortcuts-title">常用任务</h2><small>选择任务，填入示例</small></div>
+      <div class="prompt-grid">${prompts.map(([symbol, title, message, detail]) => `<button type="button" class="prompt" data-action="prompt" data-prompt-kind="${symbol}" data-message="${esc(message)}"><span class="prompt-icon">${icon(symbol,18)}</span><span><strong>${title}</strong><small>${detail}</small></span></button>`).join('')}</div>
+    </section>
+    <div class="agent-home-recent" data-recent-view="history" hidden>
+      <div class="agent-section-title agent-recent-title" hidden><h2>继续上次工作</h2>${icon('clock', 16)}</div>
+      <div class="agent-recent-tabs" role="group" aria-label="最近使用" hidden>
+        <button type="button" data-action="agent-recent-tab" data-view="history" aria-pressed="true">历史对话</button>
+        <button type="button" data-action="agent-recent-tab" data-view="videos" aria-pressed="false">最近视频</button>
+      </div>
+      <section class="agent-home-history" aria-labelledby="agent-history-title" hidden><div class="agent-section-title"><h2 id="agent-history-title">历史对话</h2>${icon('clock', 16)}</div><ul id="agent-history-list"></ul><details id="agent-history-more" hidden><summary>更多历史对话</summary><ul></ul></details></section>
+      <section class="agent-home-videos" aria-labelledby="agent-videos-title" hidden><div class="agent-section-title"><h2 id="agent-videos-title">最近生成的视频</h2></div><ul id="agent-video-list"></ul></section>
+    </div>
+    <section class="agent-first-project" aria-labelledby="agent-first-project-title" hidden><span class="agent-first-project-icon" aria-hidden="true">${icon('projects', 22)}</span><div><h2 id="agent-first-project-title">创建第一个项目</h2><p>把产品资料和素材放进项目，之后可以用它们制作内容和制定推广计划。</p></div><button type="button" class="button" data-action="prompt" data-prompt-kind="projects" data-message="${esc(prompts.find(([kind]) => kind === 'projects')[2])}">${icon('plus', 16)}创建项目</button></section>
   </section>`;
   renderChat();
   renderAttached();
@@ -477,6 +491,58 @@ function renderConversationHistory() {
     `<option value="${esc(item.id)}">${esc(item.title)} · ${dateFormat(item.updated)}</option>`).join('');
   control.value = state.conversation?.revision ? state.conversation.id : '';
   control.disabled = state.historyBusy || state.history.length === 0;
+  renderAgentHome(control.closest('.agent-page'));
+}
+
+function renderAgentHome(page) {
+  if (state.chat.length || !page) return;
+  const { history, generations } = state;
+  const recent = page.querySelector('.agent-home-recent');
+  const historyPanel = page.querySelector('.agent-home-history');
+  const videoPanel = page.querySelector('.agent-home-videos');
+  const firstProject = page.querySelector('.agent-first-project');
+  const noRecords = !history.length && !generations.length;
+  page.classList.toggle('has-history', Boolean(history.length));
+  page.classList.toggle('has-videos', Boolean(generations.length));
+  recent.hidden = noRecords;
+  historyPanel.hidden = !history.length;
+  videoPanel.hidden = !generations.length;
+  const hasBoth = Boolean(history.length && generations.length);
+  recent.querySelector('.agent-recent-title').hidden = !hasBoth;
+  recent.querySelector('.agent-recent-tabs').hidden = !hasBoth;
+  const view = !history.length ? 'videos' : !generations.length ? 'history' : recent.dataset.recentView;
+  selectAgentRecent(recent, view);
+
+  const renderList = (list, markup) => {
+    if (list.innerHTML !== markup) list.innerHTML = markup;
+  };
+  const historyRows = history.map(item => `<li><button type="button" data-action="resume-conversation" data-id="${esc(item.id)}"${state.historyBusy ? ' disabled' : ''}>${icon('agent', 17)}<span><strong>${esc(item.title)}</strong><small>${dateFormat(item.updated)}</small></span></button></li>`);
+  renderList(historyPanel.querySelector('#agent-history-list'), historyRows.slice(0, 3).join(''));
+  const more = historyPanel.querySelector('#agent-history-more');
+  more.hidden = historyRows.length <= 3;
+  renderList(more.querySelector('ul'), historyRows.slice(3).join(''));
+  renderList(videoPanel.querySelector('ul'), generations.slice(0, 3).map(video => {
+    const { prompt, duration, ratio } = video.parameters ?? {};
+    const title = prompt?.trim() || '未命名视频';
+    const meta = [Number.isFinite(duration) ? durationLabel(duration) : '', ratio].filter(Boolean).join(' · ');
+    return `<li><button type="button" data-action="preview-video" data-id="${esc(video.id)}">${thumbnail(video.coverUrl)}<span class="agent-video-copy"><strong title="${esc(title)}">${esc(title)}</strong>${meta ? `<small>${esc(meta)}</small>` : ''}<span class="agent-video-action">${video.status === 'completed' && video.url ? `${icon('play', 14)}预览` : generationBadge(video)}</span></span></button></li>`;
+  }).join(''));
+
+  firstProject.hidden = !noRecords || page.dataset.projects !== 'empty';
+  if (noRecords && !page.dataset.projects) {
+    page.dataset.projects = 'loading';
+    void request('projects').then(projects => {
+      page.dataset.projects = Array.isArray(projects) && projects.length === 0 ? 'empty' : 'present';
+      if (page.isConnected) renderAgentHome(page);
+    }).catch(() => { page.dataset.projects = 'unavailable'; });
+  }
+}
+
+function selectAgentRecent(recent, view) {
+  recent.dataset.recentView = view;
+  for (const button of recent.querySelectorAll('[data-action="agent-recent-tab"]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.view === view));
+  }
 }
 
 function activateConversation(saved) {
@@ -552,6 +618,7 @@ async function changeConversation(id) {
     state.historyBusy = false;
     renderConversationHistory();
   }
+  if (state.page === 'agent') main.querySelector(id ? '#conversation-history' : '#composer textarea')?.focus({ preventScroll: true });
 }
 
 function renderAttached() {
@@ -624,10 +691,11 @@ function renderChat() {
   box.hidden = emptyConversation;
   if (!state.chat.length) {
     box.innerHTML = '';
-    const recent = recentVideos();
-    page.querySelector('#agent-recent').innerHTML = recent ? `<details class="agent-recent"><summary>最近生成的视频</summary>${recent}</details>` : '';
+    renderAgentHome(page);
     return;
   }
+  page.querySelector('.agent-home-recent').hidden = true;
+  page.querySelector('.agent-first-project').hidden = true;
   const latestAutomation = state.chat.findLast(item => ['draft','saved'].includes(item.automation?.kind));
   const latestContent=Object.fromEntries(['project','campaign'].map(entity=>[entity,state.chat.findLast(item=>item.operations?.entity===entity&&['draft','action','intake','saved'].includes(item.operations.kind))]));
   box.innerHTML = chatForDisplay().map(entry => {
@@ -1694,9 +1762,13 @@ main.addEventListener('submit', event => {
   if (form.id === 'composer') {
     const field = form.elements.message;
     const value = field.value.trim();
-    if ((!value && !state.attachments.length) || state.intentBusy || state.historyBusy || state.uploadBusy) return;
+    if ((!value && !state.attachments.length) || state.intentBusy || state.historyBusy || state.uploadBusy || state.formBusy) return;
+    const kind = prompts.find(([, , example]) => example === value)?.[0];
+    const command = state.mode === 'mock' && (kind === 'projects' || kind === 'campaigns')
+      ? { tool: kind === 'projects' ? 'prepare_project' : 'prepare_campaign', arguments: { action: 'create' } }
+      : undefined;
     field.value = '';
-    void sendMessage(value);
+    void sendMessage(value, { command });
     return;
   }
   if (form.dataset.form) void submitForm(form);
@@ -1861,11 +1933,16 @@ main.addEventListener('click', async event => {
     case 'work-data': showWorkData(state.accountWorkPage?.list.find(item => workKey(item) === id)); break;
     case 'load-task-list': loadTaskBatch(); break;
     case 'prompt': {
-      if(state.mode==='mock'&&['projects','campaigns'].includes(control.dataset.promptKind)) {
-        void sendMessage(control.dataset.message,{command:{tool:control.dataset.promptKind==='projects'?'prepare_project':'prepare_campaign',arguments:{action:'create'}}});
-      }else void sendMessage(control.dataset.message);
+      const field = main.querySelector('#composer textarea');
+      if (field) {
+        field.value = control.dataset.message;
+        field.focus();
+        field.setSelectionRange(field.value.length, field.value.length);
+      }
       break;
     }
+    case 'agent-recent-tab': selectAgentRecent(control.closest('.agent-home-recent'), control.dataset.view); break;
+    case 'resume-conversation': void changeConversation(id); break;
     case 'choose-media': {
       const entry = state.chat.find(item => item.mediaChoice?.id === id && !item.mediaChoice.chosen);
       if (entry && ['image', 'video'].includes(control.dataset.mediaType)) void sendMessage(entry.mediaChoice.message, {
@@ -2017,7 +2094,7 @@ async function sync({ poll = false } = {}) {
   const images = nextImages ?? state.images;
   const videoChanges = generations.filter(next => {
     const prior = findVideo(next.id);
-    return !prior || prior.status !== next.status || prior.url !== next.url || prior.error !== next.error;
+    return !prior || prior.status !== next.status || prior.url !== next.url || prior.coverUrl !== next.coverUrl || prior.error !== next.error;
   });
   const tasksChanged = JSON.stringify(publications) !== JSON.stringify(state.publications);
   const imageChanges = images.filter(next => JSON.stringify(next) !== JSON.stringify(findImage(next.id)));
@@ -2030,8 +2107,8 @@ async function sync({ poll = false } = {}) {
   }
   if (state.page === 'tasks' && (tasksChanged || videoChanges.length || imageChanges.length)) updateTasks();
   if (state.page === 'accounts' && tasksChanged) void loadAccountWorks({ quiet: true });
-  if (state.page === 'agent' && videoChanges.length) {
-    if (!state.chat.length) { renderChat(); return; }
+  if (state.page === 'agent' && !state.chat.length && nextVideos) renderAgentHome(main.querySelector('.agent-page'));
+  if (state.page === 'agent' && state.chat.length && videoChanges.length) {
     for (const video of videoChanges) {
       const entries = state.chat.filter(entry => entry.type === 'result' && entry.id === video.id);
       const cards = main.querySelectorAll(`[data-result="${video.id}"]`);

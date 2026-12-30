@@ -18,7 +18,7 @@ async function until(check, label) {
   throw new Error(`Timed out: ${label}`);
 }
 
-async function app({ agentReply, initialAccounts, initialPublications, initialGenerations, initialImages, initialConversations, agentPlanner, agentEnabled, initialTags, historyWorks = mockAccountWorks, mobile = false, savedMode = 'mock', publicDemo = false } = {}) {
+async function app({ agentReply, initialAccounts, initialPublications, initialGenerations, initialImages, initialConversations, initialProjects = [], agentPlanner, agentEnabled, initialTags, historyWorks = mockAccountWorks, mobile = false, savedMode = 'mock', publicDemo = false } = {}) {
   const { window } = new JSDOM('', { url: 'https://example.com/agent/', runScripts: 'outside-only', pretendToBeVisual: true });
   if (savedMode !== null) window.sessionStorage.setItem('biai:/agent/-mode', savedMode);
   window.matchMedia = () => ({ matches: mobile, addEventListener() {} });
@@ -50,6 +50,7 @@ async function app({ agentReply, initialAccounts, initialPublications, initialGe
         publications: (initialPublications || []).filter(item => item.accountId === workPage[1])
       }) :
         path === 'accounts' ? { accounts: initialAccounts || defaultAccounts, limited: false } :
+        path === 'projects' ? initialProjects :
         path === 'account-tags' ? body ? tagStore.save(scope, body) : tagStore.snapshot(scope) :
         path === 'account-tags/assign' ? tagStore.assign(scope, body) : path === 'account-tags/delete' ? tagStore.remove(scope, body) :
         path === 'files' ? { id: 'ff5a283c-aec3-4c8e-828f-4146cde85334', name: body.name, size: body.size } : path === 'agent' && agentReply ? agentReply : await request(path, body);
@@ -106,10 +107,71 @@ test('static experience starts in mock mode even if live mode was previously sav
   } finally { await ui.close(); }
 });
 
+test('Agent home shows project guidance on first visit and lets users edit a shortcut before sending', async () => {
+  const ui = await app();
+  const { document } = ui;
+  try {
+    await until(() => document.querySelector('.agent-first-project:not([hidden])'), 'first project guidance');
+    assert.equal(document.querySelector('.agent-intro h1').textContent, '开始一项社媒运营任务');
+    assert.ok(document.querySelector('.agent-home-recent').hidden);
+    const shortcut = document.querySelector('[data-prompt-kind="video"]');
+    const before = ui.requests.length;
+    shortcut.click();
+    const field = document.querySelector('#composer textarea');
+    assert.equal(document.activeElement, field);
+    assert.equal(field.value, shortcut.dataset.message);
+    assert.equal(field.selectionStart, field.value.length);
+    assert.equal(ui.requests.length, before);
+    assert.ok(document.querySelector('#chat-scroll').hidden);
+    document.querySelector('.agent-first-project button').click();
+    assert.match(field.value, /创建一个新的产品推广项目/);
+  } finally { await ui.close(); }
+});
+
+test('Agent home with a project and no history omits first-project guidance', async () => {
+  const ui = await app({ initialProjects: [{ id: 'existing-project' }] });
+  try {
+    await until(() => ui.document.querySelector('.agent-page[data-projects="present"]'), 'loaded projects');
+    assert.ok(ui.document.querySelector('.agent-first-project').hidden);
+    assert.ok(ui.document.querySelector('.agent-home-recent').hidden);
+  } finally { await ui.close(); }
+});
+
+test('Agent home resumes stored conversations and shows a video preview only when video records exist', async () => {
+  const conversation = { id: '9de57108-af6a-43cc-a751-47a2a8e22a32', title: '美国账号查询', updated: Date.now(), revision: 1, chat: [{ type: 'user', text: '查询美国账号' }], drafts: [] };
+  const video = { id: '0d21a6f3-a37c-43e5-a578-84e09eca69c9', status: 'completed', created: Date.now(), url: 'https://media.example.com/video.mp4', parameters: { prompt: '马克杯视频', duration: 6, ratio: '9:16' } };
+  for (const generations of [[], [video]]) {
+    const ui = await app({ agentEnabled: true, initialGenerations: generations, initialConversations: [conversation], mobile: true });
+    const { document } = ui;
+    try {
+      assert.match(document.querySelector('#chat-scroll').textContent, /查询美国账号/);
+      document.querySelector('[data-action="new-chat"]').click();
+      await until(() => document.querySelector('.empty-conversation.has-history'), 'home with history');
+      assert.ok(document.querySelector('.agent-first-project').hidden);
+      assert.equal(document.querySelector('.agent-home-videos').hidden, !generations.length);
+      assert.equal(document.querySelector('.agent-recent-tabs').hidden, !generations.length);
+      if (generations.length) {
+        const tab = document.querySelector('[data-view="videos"]');
+        tab.click();
+        assert.equal(tab.getAttribute('aria-pressed'), 'true');
+        document.querySelector('#agent-video-list button').click();
+        assert.ok(document.querySelector('#video-dialog').open);
+        assert.equal(document.querySelector('#video-dialog video').src, video.url);
+        document.querySelector('#video-dialog').close();
+        document.querySelector('[data-view="history"]').click();
+      }
+      document.querySelector('#agent-history-list button').click();
+      await until(() => !document.querySelector('#chat-scroll').hidden, 'resume history');
+      assert.match(document.querySelector('#chat-scroll').textContent, /查询美国账号/);
+    } finally { await ui.close(); }
+  }
+});
+
 test('Agent image form supports model switching, explicit confirmation, preview and history', async () => {
   const ui = await app(); const { document } = ui;
   try {
     document.querySelector('[data-action="prompt"][data-message*="海报"]').click();
+    ui.submit(document.querySelector('#composer'));
     await until(() => document.querySelector('[data-form="image-generation"]'), 'image draft');
     let form = document.querySelector('[data-form="image-generation"]');
     assert.equal(form.elements.model.options.length, 12);
@@ -150,6 +212,7 @@ test('video form shows all models and updates resolution and duration options', 
   const ui = await app(); const { document } = ui;
   try {
     document.querySelector('[data-action="prompt"][data-message*="产品视频"]').click();
+    ui.submit(document.querySelector('#composer'));
     await until(() => document.querySelector('[data-form="generation"]'), 'video draft');
     let form = document.querySelector('[data-form="generation"]');
     assert.equal(form.elements.model.options.length, 10);

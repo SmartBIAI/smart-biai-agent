@@ -13,6 +13,39 @@ import {models,videoParameters} from '../generation-models.js';
 
 async function until(check){for(let i=0;i<100;i++){const result=check();if(result)return result;await wait(15);}throw Error('UI timeout');}
 
+test('project usage uses the plan usage cards and shows project totals, period details and activity',async t=>{
+  const {window}=new JSDOM('<main></main>',{url:'http://localhost/#projects/demo'});
+  t.after(()=>window.close());
+  const {document}=window,main=document.querySelector('main');
+  window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
+  window.HTMLDialogElement.prototype.close=function(){this.open=false;this.dispatchEvent(new window.Event('close'));};
+  const project={id:'demo',name:'体验项目',revision:1};
+  const item={count:2,seconds:25,inputTokens:120,outputTokens:40,amounts:{},estimates:{CNY:0.16}};
+  const totals={recordingAnalysis:item};
+  const usage={totals,periods:{1:totals},rows:[{kind:'recordingAnalysis',actor:'项目编辑',note:'已核对原片',at:1}]};
+  const controls=createContentControls({document,main,escape:String,formatDate:time=>`时间 ${time}`,notify(){},
+    context:()=>({page:'projects',mode:'mock'}),request:async path=>{
+      if(path==='projects')return [project];
+      if(path==='campaigns')return [{id:'plan',projectId:project.id,name:'体验计划'}];
+      if(path==='campaigns/usage?projectId=demo')return usage;
+      throw Error(path);
+    }});
+  controls.render('projects',project.id);
+  (await until(()=>document.querySelector('#project-tab-plans'))).click();
+  const opener=await until(()=>main.querySelector('[data-content-action="project-usage"]'));
+  opener.click();
+  const dialog=await until(()=>document.querySelector('dialog.project-usage-dialog[open]'));
+  assert.equal(dialog.querySelector('.workflow-head p').textContent,project.name);
+  assert.deepEqual([...dialog.querySelectorAll('.campaign-metrics dd')].map(node=>node.textContent),['1','2','0','0']);
+  assert.match(dialog.querySelector('.campaign-usage-title').textContent,/原片分析.*2 次/s);
+  assert.match(dialog.querySelector('.campaign-measures').textContent,/25\.0 秒.*Token 120 输入 \/ 40 输出.*CNY/s);
+  assert.match(dialog.querySelector('.campaign-usage-disclosure').textContent,/第 1 期/);
+  assert.match(dialog.querySelector('.campaign-activity').textContent,/项目编辑 · 已核对原片/);
+  dialog.querySelector('[data-content-action="close"]').click();
+  assert.equal(dialog.open,false);
+  assert.equal(document.activeElement,opener);
+});
+
 test('Agent confirmation cards show field evidence and the actual campaign schedule',t=>{
   const {window}=new JSDOM('<main></main>');
   t.after(()=>window.close());
