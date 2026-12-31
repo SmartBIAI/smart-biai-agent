@@ -677,6 +677,8 @@ test('failed publication offers immediate and scheduled confirmation and links t
     window.location.hash = '#tasks';
     const retry = await until(() => document.querySelector('[data-action="retry-publication"][data-id="original"]'), 'retry action');
     assert.ok(!document.querySelector('[data-action="retry-publication"][data-id="uncertain"]'));
+    const actions = retry.closest('.task-row-actions');
+    assert.deepEqual([...actions.querySelectorAll('button')].map(button => button.textContent), ['详情', '重新发布']);
     retry.click();
     const form = document.querySelector('[data-publication-retry]');
     assert.equal(form.elements.mode.value, 'now');

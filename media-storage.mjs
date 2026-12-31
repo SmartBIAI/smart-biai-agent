@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { rename, stat, unlink } from 'node:fs/promises';
@@ -13,6 +13,7 @@ export const mediaTypes = {
 const ttlSeconds = 24 * 60 * 60;
 const ffmpeg = promisify(execFile);
 const avifConversions = new Map();
+const ossUploads = new Map();
 
 function invalid(message) { return Object.assign(new Error(message), { status: 422 }); }
 
@@ -117,6 +118,51 @@ export function verifyLocalMedia(url, directory) {
   return Boolean(key && timingSafeEqual(Buffer.from(sig, 'hex'), Buffer.from(signature(key, url.pathname, expires), 'hex')));
 }
 
+function publicEndpointForbidden(error) {
+  return error.code === 'PublicEndpointForbidden' || error.ecCode === '0048-00000401';
+}
+
+function ossMediaError(error, stage, filename) {
+  let detail;
+  if (error.code === 'BIAI_OSS_SIZE_MISMATCH') detail = 'OSS 中的同名素材大小与原文件不同，请重新上传素材再试。';
+  else if (publicEndpointForbidden(error)) detail = '此 Bucket 禁止通过默认公网 Endpoint 上传。请填写已绑定到该 Bucket 的 HTTPS 自定义域名。';
+  else if (error.code === 'NoSuchBucket') detail = '找不到 OSS Bucket，请核对 Bucket 名称和地域。';
+  else if (['PermanentRedirect', 'IncorrectEndpoint', 'AuthorizationHeaderMalformed'].includes(error.code) || error.ecCode === '0003-00001403')
+    detail = 'OSS Endpoint 与 Bucket 地域不匹配，请核对连接设置。';
+  else if (['InvalidAccessKeyId', 'SignatureDoesNotMatch', 'SecurityTokenExpired', 'InvalidSecurityToken', 'RequestTimeTooSkewed'].includes(error.code))
+    detail = 'OSS 签名验证失败，请核对地域、凭证、临时令牌和服务器时间。';
+  else if ([401, 403].includes(error.status)) detail = 'OSS 拒绝访问，请检查密钥是否有指定目录的上传和读取权限。';
+  else if (error.code === 'FileImmutable') detail = 'OSS 对象受保留策略保护，请检查素材所在目录。';
+  else if (error.status === -2 || /Timeout/.test(error.code ?? error.name ?? '')) detail = '连接 OSS 超时，请检查部署服务器到 OSS 的网络。';
+  else if (error.status === -1 || ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'CERT_HAS_EXPIRED', 'ERR_TLS_CERT_ALTNAME_INVALID'].includes(error.code))
+    detail = '连接 OSS 失败，请检查部署服务器上的域名解析、网络和 HTTPS 证书。';
+  else detail = stage === '签发下载链接' ? 'OSS 无法签发下载链接，请核对地域和自定义域名。' : 'OSS 未能准备参考素材，请按错误码检查存储设置。';
+  const identifiers = [error.code, error.ecCode, error.requestId].filter(value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(value) && value !== 'BIAI_OSS_SIZE_MISMATCH');
+  return invalid(`${stage}失败（${filename}）。${detail}${identifiers.length ? `（${identifiers.join(' · ')}）` : ''}`);
+}
+
+async function ensureOssObject(client, name, file, mime, reuse) {
+  const verifySize = existing => {
+    if (Number(existing.res.headers['content-length']) !== file.size) throw Object.assign(new Error('OSS object size mismatch'), { code: 'BIAI_OSS_SIZE_MISMATCH' });
+  };
+  if (reuse) {
+    const existing = await client.head(name).catch(error => {
+      if (error.status !== 404 || error.code === 'NoSuchBucket') throw error;
+      return null;
+    });
+    if (existing) {
+      verifySize(existing);
+      return;
+    }
+  }
+  try {
+    await client.put(name, file.path, { headers: { 'Content-Type': mime, 'x-oss-forbid-overwrite': 'true' } });
+  } catch (error) {
+    if (error.code !== 'FileAlreadyExists' && !(error.status === 409 && !error.code)) throw error;
+    verifySize(await client.head(name));
+  }
+}
+
 export async function ossReferenceLinks(config, files, { reuse = false } = {}) {
   const { default: OSS } = await import('ali-oss').catch(() => { throw invalid('请先运行 npm ci 安装 OSS 支持。'); });
   const options = {
@@ -124,38 +170,30 @@ export async function ossReferenceLinks(config, files, { reuse = false } = {}) {
     accessKeyId: config.accessKeyId, accessKeySecret: config.accessKeySecret,
     ...(config.securityToken ? { stsToken: config.securityToken } : {}), secure: true, authorizationV4: true, timeout: 60_000
   };
-  const uploader = new OSS({ ...options, ...(config.endpoint ? { endpoint: config.endpoint } : {}) });
   const publicClient = new OSS({ ...options, ...(config.customDomain ? { endpoint: config.customDomain, cname: true } : {}) });
+  let uploader = config.endpoint || config.customDomain ? new OSS({ ...options, ...(config.endpoint ? { endpoint: config.endpoint } : {}) }) : publicClient;
+  const scope = createHash('sha256').update(JSON.stringify([options, config.endpoint, config.customDomain, reuse])).digest('hex');
   const links = [];
   for (const file of files) {
     const ext = extname(file.name).toLowerCase();
     const name = `${config.prefix}/${file.id}${ext}`;
     const [type, mime] = mediaTypes[ext];
-    try {
-      let present = false;
-      if (reuse) {
-        const existing = await uploader.head(name).catch(error => {
-          if (error.status !== 404) throw error;
-          return null;
-        });
-        if (existing && Number(existing.res.headers['content-length']) !== file.size) throw invalid('OSS 中的原片大小与附件不一致。');
-        present = Boolean(existing);
-      }
-      if (!present) {
-        try {
-          await uploader.put(name, file.path, { headers: { 'Content-Type': mime, 'x-oss-forbid-overwrite': 'true' } });
-        } catch (error) {
-          if (error.code !== 'FileAlreadyExists' && error.status !== 409) throw error;
-          const existing = await uploader.head(name);
-          if (Number(existing.res.headers['content-length']) !== file.size) throw error;
-        }
-      }
-      const url = await publicClient.signatureUrlV4('GET', ttlSeconds, { headers: {} }, name);
-      links.push({ type, url });
-    } catch (error) {
-      if ([401, 403].includes(error.status)) throw invalid('OSS 拒绝访问，请检查密钥和指定目录的上传、读取权限。');
-      throw invalid('无法将素材上传到 OSS，请检查 Bucket、地域和网络后再试。');
+    const key = `${scope}/${file.size}/${name}`;
+    let upload = ossUploads.get(key);
+    if (!upload) {
+      upload = ensureOssObject(uploader, name, file, mime, reuse).catch(error => {
+        if (!config.customDomain || uploader === publicClient || !publicEndpointForbidden(error)) throw error;
+        uploader = publicClient;
+        return ensureOssObject(uploader, name, file, mime, reuse);
+      }).finally(() => ossUploads.delete(key));
+      ossUploads.set(key, upload);
     }
+    try {
+      await upload;
+    } catch (error) { throw ossMediaError(error, '准备 OSS 素材', file.name); }
+    const url = await publicClient.signatureUrlV4('GET', ttlSeconds, { headers: {} }, name)
+      .catch(error => { throw ossMediaError(error, '签发下载链接', file.name); });
+    links.push({ type, url });
   }
   return links;
 }

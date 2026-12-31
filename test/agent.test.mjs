@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { runConversationAgent } from '../agent.mjs';
 import { collectAutomationDraft } from '../automation-draft.mjs';
-import { planAgent, suggestContentPlan, composeContent } from '../integrations.mjs';
+import { planAgent, suggestContentPlan, composeContent, composeCampaignCopy } from '../integrations.mjs';
 import { imageModels, models, imageParameters, videoParameters } from '../generation-models.js';
 
 const call=(tool,args)=>({tool,arguments:args});
@@ -276,13 +276,57 @@ test('both configured AI providers receive project and account context for sched
   const original=globalThis.fetch;
   try{for(const provider of ['deepseek','doubao']){
     const inputs=[];const config={provider,key:'test-key',model:'test-model'};
-    globalThis.fetch=async(_url,options)=>{const body=JSON.parse(options.body);const input=JSON.parse(provider==='deepseek'?body.messages[0].content:body.input[0].content);inputs.push(input);const content=JSON.stringify(input.count?{entries:[{theme:'使用场景',idea:'展示产品'}]}:{prompt:'独立创作提示词',title:'产品介绍',description:'文案',summary:'本次创意'});return new Response(JSON.stringify(provider==='deepseek'?{stop_reason:'end_turn',content:[{type:'text',text:content}]}:{status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text:content}]}]}));};
+    globalThis.fetch=async(url,options)=>{const body=JSON.parse(options.body);const input=JSON.parse(provider==='deepseek'?body.messages[0].content:body.input[0].content);inputs.push(input);const content=JSON.stringify(input.count?{entries:[{theme:'使用场景',idea:'展示产品'}]}:{prompt:'独立创作提示词',title:'产品介绍',description:'文案',summary:'本次创意'});
+      const response = provider==='doubao' ? {status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text:content}]}]}
+        : url.endsWith('/chat/completions') ? {choices:[{finish_reason:'stop',message:{content}}]}
+        : {stop_reason:'end_turn',content:[{type:'text',text:content}]};
+      return Response.json(response);
+    };
     const id=randomUUID(),project={id,name:'品牌项目',facts:'已确认资料',fileIds:[id],files:[{id,name:'ref.jpg',type:'image',url:'https://example.com/private'}]};
     const entries=await suggestContentPlan(config,{project,count:1,goal:'新品推广',direction:'产品使用场景',language:'auto',accounts:[{id:'101',platform:'TikTok',country:'JP'}]});assert.equal(entries[0].theme,'使用场景');
     const result=await composeContent(config,{project,theme:entries[0].theme,account:{id:'101',country:'JP'},history:[{prompt:'上次创意'}]});assert.equal(result.title,'产品介绍');
     for(const input of inputs){assert.equal(input.project.facts,'已确认资料');assert.deepEqual(input.project.files,[{name:'ref.jpg',type:'image'}]);assert.equal(input.project.fileIds,undefined);assert.equal(input.tools,undefined);}
     assert.equal(inputs[1].account.country,'JP');assert.equal(inputs[1].history[0].prompt,'上次创意');
   }}finally{globalThis.fetch=original;}
+});
+
+test('scheduled DeepSeek creative retries truncated JSON once with a higher output limit', async t => {
+  const requests = [], usage = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, 'https://api.deepseek.com/chat/completions');
+    const body = JSON.parse(options.body);
+    assert.deepEqual(body.thinking, { type: 'disabled' });
+    assert.deepEqual(body.response_format, { type: 'json_object' });
+    requests.push(body);
+    const finish_reason = requests.length === 1 ? 'length' : 'stop';
+    const content = requests.length === 1 ? '{"prompt":"' : '{"prompt":"展示材质与颜色","title":"新品使用场景"}';
+    return Response.json({ choices: [{ finish_reason, message: { content } }],
+      usage: { prompt_tokens: 100, completion_tokens: 65, prompt_tokens_details: { cached_tokens: 22 } } });
+  });
+  const config = { provider: 'deepseek', key: 'test-key', model: 'test-model' };
+  const result = await composeContent(config, { project: { name: '新品' } }, event => usage.push(event));
+  assert.equal(result.prompt, '展示材质与颜色');
+  assert.deepEqual(requests.map(request => request.max_tokens), [4096, 8192]);
+  assert.match(requests[1].messages[0].content, /完整 JSON 对象/);
+  assert.deepEqual(usage.map(event => [event.status, event.inputTokens, event.outputTokens, event.cacheReadTokens]),
+    [['length', 100, 65, 22], ['stop', 100, 65, 22]]);
+});
+
+test('scheduled DeepSeek copy distinguishes a blank response, invalid transport payload and a credential rejection', async t => {
+  const config = { provider: 'deepseek', key: 'test-key-placeholder', model: 'test-model' };
+  const readCopy = () => composeCampaignCopy(config, { theme: '新品上市' });
+  let response = () => Response.json({ choices: [{ finish_reason: 'stop', message: { content: ' ' } }] });
+  const fetch = t.mock.method(globalThis, 'fetch', async () => response());
+  await assert.rejects(readCopy(), /撰写发布文案返回空内容，重试一次/);
+  assert.equal(fetch.mock.callCount(), 2);
+
+  response = () => new Response('unexpected response');
+  await assert.rejects(readCopy(), /撰写发布文案返回了无法解析的响应/);
+  assert.equal(fetch.mock.callCount(), 4);
+
+  response = () => Response.json({ error: { message: `Invalid credential ${config.key}` } }, { status: 401 });
+  await assert.rejects(readCopy(), error => error.upstreamStatus === 401 && !error.message.includes(config.key));
+  assert.equal(fetch.mock.callCount(), 5);
 });
 
 test('dynamic automation draft requires a known project and creative direction instead of a fixed prompt/title',async()=>{

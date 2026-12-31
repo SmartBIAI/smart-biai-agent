@@ -672,7 +672,7 @@ async function attachmentReferences(files) {
     return files.map(file => ({ type: mediaTypes[extname(file.name).toLowerCase()][0], url: signedLocalMedia(file, origin, directory, access.basePath) }));
   }
   if (!config.accessKeyId || !config.accessKeySecret || !config.bucket || !config.region) fail(422, '请补齐 OSS 密钥、Bucket 和地域。');
-  return ossReferenceLinks({ ...config, endpoint: ossEndpoint(config.endpoint), customDomain: httpsOrigin(config.customDomain), prefix: storagePrefix(config.prefix) }, files);
+  return ossReferenceLinks({ ...config, endpoint: ossEndpoint(config.endpoint), customDomain: httpsOrigin(config.customDomain), prefix: storagePrefix(config.prefix) }, files, { reuse: true });
 }
 function validateDistributionCover(distribution,mode) {
   if(distribution?.coverMode!=='custom')return;
