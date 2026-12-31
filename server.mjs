@@ -387,6 +387,12 @@ function publicationRetryId(row) {
     ) ORDER BY updated DESC LIMIT 1`).get(row.mode, row.id)?.publication_id ?? null;
 }
 
+function reusableAttachmentMaterial(row) {
+  // A retry of a failed retry prepares the original file again in case the stored upstream material is unavailable.
+  return row?.source_id && row.upstream_status === '40' && !row.retry_of && /^[1-9]\d{0,18}$/.test(row.material_id ?? '')
+    ? row.material_id : null;
+}
+
 async function retryPublication(id, mode, body) {
   const original = getPublication.get(id);
   if (!original || original.mode !== mode) fail(404, '未找到这项发布任务。');
@@ -453,6 +459,7 @@ async function createPublication(body, mode, { beforeInsert, awaitingReview = fa
       awaitingReview && !campaignSource && (body.recording || body.videoFileId)) fail(400, '请选择单个视频来源。');
   const recording = body.recording ? recordingReference(body.recording) : null;
   const videoFileId = body.videoFileId ? validId(body.videoFileId) : null;
+  const materialId = mode === 'live' && videoFileId && retryFrom ? reusableAttachmentMaterial(getPublication.get(retryFrom)) : null;
   const generationId = body.generationId ? validId(body.generationId) : null;
   const generation = generationId ? getGeneration.get(generationId) : null;
   if (generationId && (!generation?.source_id || generation.mode !== mode)) fail(409, '请先选择当前模式中已完成的视频。');
@@ -506,9 +513,12 @@ async function createPublication(body, mode, { beforeInsert, awaitingReview = fa
     }
     recording.cover = ready.exports?.includes('cover') ?? false;
   }
-  if (videoFileId) {
-    if (live) await attachmentPublicationMedia(videoFileId);
-    else await publicationVideoFile(videoFileId);
+  if (videoFileId && !materialId) {
+    if (live && !retryFrom) await attachmentPublicationMedia(videoFileId);
+    else {
+      if (live) attachmentPublicationStorage();
+      await publicationVideoFile(videoFileId);
+    }
     if (planned !== null && planned <= Date.now()) fail(400, '预约时间已到，请重新选择发布时间。');
   }
   if ((recording || videoFileId) && getPublication.get(id)) {
@@ -517,10 +527,10 @@ async function createPublication(body, mode, { beforeInsert, awaitingReview = fa
   const insert = () => {
     beforeInsert?.();
     database.prepare(`INSERT INTO publication
-      (id, generation_id, account, title, description, cover, ai, planned, zone, status, created, updated, mode, scope, social_workspace, video_scope, account_snapshot, recording_source,distribution_options,video_file_id,retry_of)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, generationId, account.id, title, description, cover, ai,
+      (id, generation_id, account, title, description, cover, ai, planned, zone, status, created, updated, mode, scope, social_workspace, video_scope, account_snapshot, recording_source,distribution_options,video_file_id,retry_of,material_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, generationId, account.id, title, description, cover, ai,
       planned, zone, awaitingReview ? 'awaiting_review' : planned === null ? 'queued' : 'scheduled', now, now, mode, connection.scope ?? null,
-      live ? accountTagScope(mode, connection.appId) : null, generation?.scope ?? null, live ? JSON.stringify(account) : null, recording && JSON.stringify(recording),storedDistribution,videoFileId,retryFrom);
+      live ? accountTagScope(mode, connection.appId) : null, generation?.scope ?? null, live ? JSON.stringify(account) : null, recording && JSON.stringify(recording),storedDistribution,videoFileId,retryFrom,materialId);
   };
   if (!retryFrom) insert();
   else {
@@ -706,7 +716,7 @@ async function recordingMedia(mode, reference) {
   const { origin, oss } = recordingStorage();
   const files = await Promise.all((reference.cover ? ['video', 'cover'] : ['video']).map(type => recordingJobs.artifact(mode, batchId, purpose, revision, type)));
   const [url, cover] = origin ? files.map((_, i) => signedMediaPath(`${access.basePath}/recording-media/${batchId}/${purpose}/${revision}/${i === 0 ? 'video' : 'cover'}`, origin, directory)) :
-    (await ossReferenceLinks(oss, files.map(file => ({ ...file, id: `${batchId}-${purpose}-v${revision}`, name: `clip${file.extension}` })))).map(item => item.url);
+    (await ossReferenceLinks(oss, files.map(file => ({ ...file, id: `${batchId}-${purpose}-v${revision}`, name: `clip${file.extension}` })), { reuse: true })).map(item => item.url);
   return { state: 'completed', url, cover };
 }
 
@@ -716,11 +726,15 @@ async function publicationVideoFile(id) {
   return file;
 }
 
-async function attachmentPublicationMedia(id) {
+function attachmentPublicationStorage() {
   const config = storageConfiguration();
   if (config.provider !== 'oss') fail(422, '请先在连接设置中配置阿里云 OSS，再发布视频附件。');
+  return recordingStorage(config, 'publication-videos').oss;
+}
+
+async function attachmentPublicationMedia(id) {
+  const oss = attachmentPublicationStorage();
   const file = await publicationVideoFile(id);
-  const { oss } = recordingStorage(config, 'publication-videos');
   const [reference] = await ossReferenceLinks(oss, [file], { reuse: true });
   return { state: 'completed', url: reference.url, cover: '' };
 }

@@ -154,6 +154,7 @@ export function createLiveJobs(database, configuration, lateWindow, recordingMed
         if (row.planned && Date.now() - row.planned > lateWindow) { savePublication(row, 'missed'); return; }
         const recording = row.recording_source && JSON.parse(row.recording_source);
         const uploaded = row.video_file_id;
+        const materialId = uploaded && row.retry_of ? row.material_id : null;
         const video = recording || uploaded ? null : getVideo.get(row.generation_id);
         if (!recording && !uploaded && (!video || !matches(configuration('video'), row.video_scope) || video.scope !== row.video_scope)) {
           savePublication(row, row.status, Date.now() + minute, '视频密钥已更换，改回原密钥后才会继续处理。');
@@ -161,15 +162,15 @@ export function createLiveJobs(database, configuration, lateWindow, recordingMed
         }
         const { accounts } = await client.accounts({ id: row.account });
         if (!accounts[0]?.canPublish) { savePublication(row, 'failed', 0, '该账号当前无法发布，请检查授权状态和有效期。'); return; }
-        const fresh = recording ? await recordingMedia(row.mode, recording) : uploaded ? await attachmentMedia(uploaded) : await refreshVideo(video);
+        const fresh = materialId ? null : recording ? await recordingMedia(row.mode, recording) : uploaded ? await attachmentMedia(uploaded) : await refreshVideo(video);
         if (row.planned && Date.now() - row.planned > lateWindow) { savePublication(row, 'missed'); return; }
-        if (fresh.state !== 'completed' || !fresh.url || fresh.expires && fresh.expires <= Date.now() ||
-            fresh.link_expires && fresh.link_expires <= Date.now()) {
+        if (!materialId && (fresh.state !== 'completed' || !fresh.url || fresh.expires && fresh.expires <= Date.now() ||
+            fresh.link_expires && fresh.link_expires <= Date.now())) {
           savePublication(row, 'expired', 0, '这条视频已过期或暂时无法打开，请先预览视频。');
           return;
         }
-        const cover=await publicationCover(JSON.parse(row.distribution_options??'null'),fresh.cover);
-        const payload = client.publishBody({ ...row, cover }, fresh.url);
+        const cover=await publicationCover(JSON.parse(row.distribution_options??'null'),fresh?.cover);
+        const payload = client.publishBody({ ...row, cover }, { videoUrl: fresh?.url, materialId });
         const changed = database.prepare(`UPDATE publication SET payload = ?, status = 'submitting', submitted = ?, updated = ?
           WHERE id = ? AND status IN ('queued','scheduled') AND payload IS NULL`).run(payload, Date.now(), Date.now(), row.id);
         if (!changed.changes) return;

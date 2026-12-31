@@ -210,9 +210,9 @@ export function socialClient(config) {
       const list = data.list.filter(item => item?.status === 30 && String(item.accountId) === accountId && typeof item.id === 'string' && item.id).map(publishedWork);
       return { list, total: data.total, hasMore: pageNo * pageSize < data.total };
     },
-    publishBody(row, videoUrl) {
+    publishBody(row, { videoUrl, materialId }) {
       return JSON.stringify([{
-        accountId: integer(row.account), videoUrl, coverUrl: row.cover ?? '', title: row.title,
+        accountId: integer(row.account), ...(materialId ? { videoId: integer(materialId) } : { videoUrl }), coverUrl: row.cover ?? '', title: row.title,
         ...(row.description ? { description: row.description } : {}), isAiGenerated: row.ai, clientTaskId: row.id
       }]);
     },
