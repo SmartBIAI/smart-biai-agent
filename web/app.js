@@ -61,6 +61,7 @@ const moreDialog = document.querySelector('#mobile-more');
 const videoDialog = document.querySelector('#video-dialog');
 const imageDialog = document.querySelector('#image-dialog');
 const fileDialog = document.querySelector('#file-dialog');
+const assetDialog = document.querySelector('#asset-detail-dialog');
 const publicationRetryDialog = document.querySelector('#publication-retry-dialog');
 const accountDataDialog = document.querySelector('#account-data-dialog');
 const zoneLabels = {
@@ -332,6 +333,7 @@ function notify(message) {
 
 function navigate() {
   const hash = location.hash.slice(1).split('/');
+  if (assetDialog.open) assetDialog.close();
   if (hash[0] === 'tasks' && ['images', 'generation'].includes(hash[1])) {
     location.replace(hash[1] === 'images' ? '#assets/image' : '#assets/generation');
     return;
@@ -1272,30 +1274,42 @@ const fileSources = { conversation: '智能助手附件', 'project-document': '�
   'project-recording': '项目源视频', 'creation-recording': '内容制作原片', 'campaign-cover': '推广计划封面',
   'automation-cover': '任务审核封面', legacy: '历史上传' };
 const fileTypes = { image: '图片', video: '视频', document: '文档', audio: '音频' };
+const assetSymbols = { files: 'file', generation: 'video', image: 'image' };
+const assetFilters = {
+  files: { q: '', type: '', source: '', scroll: 0 },
+  generation: { q: '', status: '', scroll: 0, limit: listBatchSize },
+  image: { q: '', status: '', scroll: 0, limit: listBatchSize }
+};
+const assetStatuses = { active: '处理中', completed: '已完成', partial: '部分完成', failed: '生成失败', expired: '已过期' };
+const activeAssetStatuses = ['queued', 'submitting', 'generating', 'review', 'unknown'];
 let filePage;
 
-const currentRecordTab = () => state.page === 'assets' ? state.assetTab : state.taskTab;
-
 function assetNav() {
-  return Object.entries(assetTabs).map(([key, label]) => `<a href="#assets/${key}"${key === state.assetTab ? ' aria-current="page"' : ''}>${label}</a>`).join('');
+  return Object.entries(assetTabs).map(([key, label]) => `<a href="#assets/${key}"${key === state.assetTab ? ' aria-current="page"' : ''}>${icon(assetSymbols[key], 17)}<span>${label}</span></a>`).join('');
 }
 
 function renderAssets(id) {
-  filePage = null;
-  if (state.assetTab !== 'files') {
-    if (id) state.taskId = id;
-    renderTasks();
-    if (id) [...main.querySelectorAll('#task-table button[data-id]')].find(button => button.dataset.id === id)?.click();
-    return;
-  }
-  main.innerHTML = `<section class="page tasks-page assets-page">${heading('我的资产', '查看生成任务和工作台中已上传的文件。')}
-    <div class="tasks-layout"><div class="panel task-panel"><div class="tabs asset-tabs" aria-label="资产类型">${assetNav()}</div>
-    <div class="toolbar asset-filters"><label class="search">${icon('search',17)}<input id="asset-search" type="search" maxlength="200" aria-label="搜索文件名" placeholder="搜索文件名"></label>
-    <select id="asset-type" aria-label="文件类型"><option value="">全部类型</option>${Object.entries(fileTypes).map(([value,label]) => `<option value="${value}">${label}</option>`).join('')}</select>
-    <select id="asset-source" aria-label="上传来源"><option value="">全部来源</option>${Object.entries(fileSources).map(([value,label]) => `<option value="${value}">${label}</option>`).join('')}</select></div>
-    <div id="asset-file-table" class="record-scroll" tabindex="0" role="region" aria-label="上传文件列表"></div></div></div></section>`;
+  const previous = main.querySelector('[data-asset-view]');
+  if (previous) assetFilters[previous.dataset.assetView].scroll = previous.querySelector('#asset-list').scrollTop;
+  const kind = state.assetTab;
+  const filters = assetFilters[kind];
+  const files = kind === 'files';
+  const keyword = files ? '搜索文件名' : '搜索提示词或模型';
+  const options = (values, current) => Object.entries(values).map(([value, label]) => `<option value="${value}"${selected(value, current)}>${label}</option>`).join('');
+  main.innerHTML = `<section class="page tasks-page assets-page" data-asset-view="${kind}">${heading('我的资产', '')}
+    <nav class="asset-tabs" aria-label="资产类型">${assetNav()}</nav>
+    <div class="panel asset-panel"><div class="asset-filters"><label class="search">${icon('search', 18)}<input id="asset-search" data-asset-filter="q" type="search" maxlength="200" aria-label="${keyword}" placeholder="${keyword}" value="${esc(filters.q)}"></label>
+      ${files ? `<select data-asset-filter="type" aria-label="文件类型"><option value="">全部类型</option>${options(fileTypes, filters.type)}</select>
+        <select data-asset-filter="source" aria-label="上传来源"><option value="">全部来源</option>${options(fileSources, filters.source)}</select>`
+        : `<select data-asset-filter="status" aria-label="任务状态"><option value="">全部状态</option>${options(kind === 'image' ? assetStatuses : Object.fromEntries(Object.entries(assetStatuses).filter(([key]) => key !== 'partial')), filters.status)}</select>`}</div>
+    <div id="asset-list" class="record-scroll asset-list" tabindex="0" role="region" aria-label="${assetTabs[kind]}列表"></div></div></section>`;
+  if (files) {
+    if (filePage) renderAssetFiles();
+    else void loadAssetFiles(true);
+  } else renderAssetJobs();
+  main.querySelector('#asset-list').scrollTop = filters.scroll;
   resizeListPanels();
-  void loadAssetFiles(true);
+  if (!files && id) showAssetJob(kind, id);
 }
 
 function fileAddress(id, preview = false) {
@@ -1303,46 +1317,93 @@ function fileAddress(id, preview = false) {
 }
 
 function fileSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—';
   return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
 async function loadAssetFiles(reset = false) {
-  const table = main.querySelector('#asset-file-table');
+  const table = main.querySelector('[data-asset-view="files"] #asset-list');
   if (!table) return;
   if (reset) {
-    filePage = { items: [], offset: 0, query: new URLSearchParams({ q: main.querySelector('#asset-search').value,
-      type: main.querySelector('#asset-type').value, source: main.querySelector('#asset-source').value }), busy: false };
+    const { q, type, source } = assetFilters.files;
+    filePage = { items: [], offset: 0, query: new URLSearchParams({ q, type, source }), busy: false, error: '' };
     table.scrollTop = 0;
   }
   const page = filePage;
   if (!page || page.busy || page.offset === null) return;
   page.busy = true;
+  page.error = '';
   page.query.set('offset', page.offset);
-  if (reset) table.innerHTML = '<p class="field-note" role="status">正在读取上传文件…</p>';
+  renderAssetFiles();
   try {
     const result = await request(`assets/files?${page.query}`);
-    if (filePage !== page || !table.isConnected) return;
     page.items.push(...result.items);
     page.offset = result.nextOffset;
-    table.innerHTML = page.items.length ? `<table><thead><tr><th>文件</th><th>类型</th><th>上传来源</th><th>上传时间</th><th>大小</th><th>操作</th></tr></thead>
-      <tbody>${page.items.map(file => `<tr><td><div class="task-work"><span class="asset-file-icon">${file.type === 'image' ? thumbnail(fileAddress(file.id, true)) : icon(file.type === 'document' ? 'file' : file.type)}</span><span><strong title="${esc(file.name)}">${esc(file.name)}</strong><small class="asset-mobile-meta">${fileSources[file.source] ?? fileSources.legacy} · ${fileSize(file.size)}</small></span></div></td>
-      <td>${fileTypes[file.type]}</td><td>${fileSources[file.source] ?? fileSources.legacy}</td><td>${file.created ? dateFormat(file.created) : '—'}</td><td>${fileSize(file.size)}</td>
-      <td><button type="button" class="text-button" data-action="asset-file" data-id="${esc(file.id)}">查看详情</button></td></tr>`).join('')}</tbody></table>
-      <div class="list-progress"><span role="status">已显示 ${page.items.length} 条</span>${page.offset !== null ? '<button type="button" class="text-button" data-action="asset-more">加载更多</button>' : ''}</div>`
-      : empty('没有匹配的上传文件', '可以调整筛选条件，或从对话、项目管理和内容制作上传素材。', 'file');
   } catch (error) {
-    if (filePage === page && table.isConnected) {
-      const notice = document.createElement('div');
-      notice.className = 'list-progress';
-      notice.innerHTML = `<span role="alert">${esc(error.message)}</span><button type="button" class="text-button" data-action="asset-more">重试</button>`;
-      table.querySelector('.list-progress')?.remove();
-      if (!page.items.length) table.replaceChildren();
-      table.append(notice);
-    }
-  } finally { page.busy = false; }
+    page.error = error.message;
+  } finally {
+    page.busy = false;
+    if (filePage === page) renderAssetFiles();
+  }
 }
 
-function showUploadedFile(file) {
+function assetRow({ id, kind, title, cover, symbol, secondary, tertiary, extra, date }) {
+  return `<li class="asset-row"><div class="asset-identity"><span class="asset-thumbnail">${icon(symbol, 22)}${cover ? `<img src="${esc(cover)}" alt="" loading="lazy">` : ''}</span>
+    <strong title="${esc(title)}">${esc(title)}</strong></div><div class="asset-secondary"><span>${esc(secondary)}</span>${tertiary ? `<small>${esc(tertiary)}</small>` : ''}</div>
+    <div class="asset-state">${extra}</div><time class="asset-date">${esc(date)}</time><button type="button" class="asset-entry" data-action="${kind === 'files' ? 'asset-file' : 'asset-task'}" data-id="${esc(id)}" aria-haspopup="dialog">详情${icon('chevron', 14)}</button></li>`;
+}
+
+function renderAssetRows(list, rows, columns, footer = '') {
+  const scroll = list.scrollTop;
+  const active = document.activeElement;
+  const focused = list.contains(active) && active.dataset.action ? { action: active.dataset.action, id: active.dataset.id } : null;
+  list.innerHTML = rows.length ? `<div class="asset-columns" aria-hidden="true">${columns.map(label => `<span>${label}</span>`).join('')}</div><ul class="asset-rows" role="list">${rows.join('')}</ul>${footer}` : footer;
+  list.scrollTop = scroll;
+  if (focused) ([...list.querySelectorAll('button[data-action]')].find(button => button.dataset.action === focused.action && button.dataset.id === focused.id) || list).focus({ preventScroll: true });
+}
+
+function renderAssetFiles() {
+  const list = main.querySelector('[data-asset-view="files"] #asset-list');
+  if (!list || !filePage) return;
+  const { items, offset, error, busy } = filePage;
+  const rows = items.map(file => assetRow({ id: file.id, kind: 'files', title: file.name, symbol: file.type === 'document' ? 'file' : file.type,
+    cover: file.type === 'image' ? fileAddress(file.id, true) : '', secondary: fileSources[file.source] ?? fileSources.legacy,
+    tertiary: fileTypes[file.type], extra: `<span class="asset-size">${fileSize(file.size)}</span>`, date: file.created ? dateFormat(file.created) : '—' }));
+  const footer = error ? `<div class="list-progress"><span role="alert">${esc(error)}</span><button type="button" class="text-button" data-action="asset-more">重试</button></div>`
+    : busy && !rows.length ? '<p class="asset-loading" role="status">正在读取上传文件…</p>'
+    : !rows.length ? empty('没有匹配的上传文件', '可以调整筛选，或从智能助手和项目添加文件。', 'file')
+    : `<div class="list-progress"><span role="status">已显示 ${rows.length} 条</span>${offset !== null ? `<button type="button" class="text-button" data-action="asset-more"${busy ? ' disabled' : ''}>${busy ? '正在加载' : '加载更多'}</button>` : ''}</div>`;
+  renderAssetRows(list, rows, ['文件', '来源 / 类型', '大小', '上传时间', '操作'], footer);
+}
+
+function renderAssetJobs() {
+  const list = main.querySelector('#asset-list');
+  if (!list || state.assetTab === 'files') return;
+  const kind = state.assetTab;
+  const image = kind === 'image';
+  const { q, status, limit } = assetFilters[kind];
+  const needle = q.trim().toLowerCase();
+  const records = (image ? state.images : state.generations).filter(job =>
+    (!status || (status === 'active' ? activeAssetStatuses.includes(job.status) : job.status === status)) &&
+    `${job.parameters.prompt} ${image ? imageModelName(job) : modelName(job)}`.toLowerCase().includes(needle));
+  const rows = records.slice(0, limit).map(job => assetRow({ id: job.id, kind, symbol: assetSymbols[kind], title: job.parameters.prompt,
+    cover: image ? job.results.find(item => item.url)?.url : job.url ? job.coverUrl : '',
+    secondary: image ? imageModelName(job) : modelName(job), tertiary: image ? `${job.parameters.n} 张` : durationLabel(job.parameters.duration),
+    extra: (image ? imageBadge(job) : generationBadge(job)) + generationError(job.error || (image ? job.results.find(item => item.error)?.error : ''), true), date: dateFormat(job.created) }));
+  const footer = rows.length ? `<div class="list-progress"><span role="status">已显示 ${rows.length} / ${records.length} 条</span>${rows.length < records.length ? '<button type="button" class="text-button" data-action="asset-more">加载更多</button>' : ''}</div>`
+    : empty(q || status ? '没有匹配的任务' : `还没有${image ? '图片' : '视频'}生成任务`, q || status ? '可以清空关键词或更改任务状态。' : '在智能助手发起生成后，任务会显示在这里。', assetSymbols[kind]);
+  renderAssetRows(list, rows, ['任务', '生成模型', '状态', '创建时间', '操作'], footer);
+}
+
+function loadMoreAssets() {
+  if (state.assetTab === 'files') return loadAssetFiles();
+  const list = main.querySelector('#asset-list');
+  if (!list?.querySelector('[data-action="asset-more"]')) return;
+  assetFilters[state.assetTab].limit += listBatchSize;
+  renderAssetJobs();
+}
+
+function showUploadedFile(file, fromAssets = false) {
   const type = file.type ?? (videoAttachment(file) ? 'video' : 'document');
   const url = esc(fileAddress(file.id, true));
   const media = type === 'image' ? `<img class="image-full-preview" src="${url}" alt="${esc(file.name)}">`
@@ -1358,30 +1419,63 @@ function showUploadedFile(file) {
       : item.kind === 'automation' ? `${routes.automation}/${encodeURIComponent(item.ruleId)}/${id}` : `${routes[item.kind]}/${id}`;
     return `<li><a class="text-button" href="#${path}">${labels[item.kind]} · ${esc(item.title || '查看记录')}</a></li>`;
   });
-  fileDialog.innerHTML = `<div class="detail-title"><h2 id="file-dialog-title">${esc(file.name)}</h2><form method="dialog"><button class="icon-button" aria-label="关闭文件详情" autofocus>${icon('close')}</button></form></div>
-    <p class="field-note">${[fileTypes[type], file.size ? fileSize(file.size) : '', file.source ? fileSources[file.source] : '', file.created ? dateFormat(file.created) : ''].filter(Boolean).join(' · ')}</p>
-    ${file.available === false ? '<p class="form-error">找不到原始文件。</p>' : `<div class="media-preview">${media}<p class="form-error" data-media-error hidden>浏览器未能预览此文件，请下载后查看。</p></div><a class="button" href="${esc(fileAddress(file.id))}" download>下载文件</a>`}
+  const meta = [fileTypes[type], file.size ? fileSize(file.size) : '', file.source ? fileSources[file.source] : '', file.created ? dateFormat(file.created) : ''].filter(Boolean);
+  const body = `${file.available === false ? '<p class="form-error">找不到原始文件。</p>' : `<div class="media-preview">${media}<p class="form-error" data-media-error hidden>浏览器未能预览此文件，请下载后查看。</p></div><a class="button" href="${esc(fileAddress(file.id))}" download>下载文件</a>`}
     ${file.relations ? `<section class="asset-relations"><h3>关联记录</h3>${links.length ? `<ul>${links.join('')}</ul>` : '<p class="field-note">当前模式暂无关联记录。</p>'}</section>` : ''}`;
+  if (fromAssets) {
+    openAssetFrame('files', file.id, file.name, `<p class="asset-detail-meta">${esc(meta.join(' · '))}</p>${body}`);
+    return;
+  }
+  fileDialog.innerHTML = `<div class="detail-title"><h2 id="file-dialog-title">${esc(file.name)}</h2><form method="dialog"><button class="icon-button" aria-label="关闭文件详情" autofocus>${icon('close')}</button></form></div><p class="field-note">${esc(meta.join(' · '))}</p>${body}`;
   if (!fileDialog.open) fileDialog.showModal();
 }
 
+function openAssetFrame(kind, id, title, body) {
+  const scroll = assetDialog.querySelector('.asset-detail-body')?.scrollTop || 0;
+  Object.assign(assetDialog.dataset, { kind, id });
+  assetDialog.innerHTML = `<header class="asset-detail-head"><h2 id="asset-detail-title">${esc(title)}</h2><form method="dialog"><button class="icon-button" aria-label="关闭详情" autofocus>${icon('close')}</button></form></header><div class="asset-detail-body">${body}<p class="form-error" data-asset-error role="alert" hidden></p></div>`;
+  assetDialog.querySelector('.asset-detail-body').scrollTop = scroll;
+  if (!assetDialog.open) assetDialog.showModal();
+}
+
+function showAssetJob(kind, id) {
+  const image = kind === 'image';
+  const job = image ? findImage(id) : findVideo(id);
+  const title = image ? '图片生成任务详情' : '视频生成任务详情';
+  if (!job) { openAssetFrame(kind, id, title, '<p class="empty-note">当前模式下找不到这项任务。</p>'); return; }
+  const processing = activeAssetStatuses.includes(job.status);
+  const error = job.error || (image ? job.results.find(item => item.error)?.error : '');
+  const hasPreview = image ? job.results.some(item => item.url) : Boolean(job.url);
+  const results = hasPreview && (image ? `<div class="asset-image-results">${job.results.map((item, index) => item.url ? `<div>
+    <button type="button" class="image-preview-button" data-asset-preview="${index}" aria-label="预览第 ${index + 1} 张图片"><img src="${esc(item.url)}" alt="第 ${index + 1} 张生成图片" loading="lazy"></button>
+    <small>第 ${index + 1} 张</small></div>` : '').join('')}</div>` : videoPreview(job));
+  const imageIssues = image ? job.results.map((item, index) => ['failed', 'expired'].includes(item.status)
+    ? `<li>第 ${index + 1} 张 · ${item.status === 'failed' ? '生成失败' : '已过期'}${item.error && item.error !== error ? `<p class="asset-error">${esc(item.error)}</p>` : ''}</li>` : '').filter(Boolean) : [];
+  const status = image ? imageBadge(job) : generationBadge(job);
+  const meta = [image ? imageModelName(job) : modelName(job), image ? `${job.parameters.n} 张` : durationLabel(job.parameters.duration), dateFormat(job.created)];
+  const canRefresh = job.mode === 'live' && (['completed', 'partial'].includes(job.status) || job.status === 'failed' && job.sourceTaskId || image && job.status === 'expired');
+  openAssetFrame(kind, id, title, `<div class="asset-detail-summary">${status}<p class="asset-detail-meta">${esc(meta.join(' · '))}</p></div>
+    ${processing ? '<div class="progress" role="status" aria-label="生成处理中"><i></i></div>' : ''}
+    ${results || ''}${error || imageIssues.length ? `<div class="asset-error-block"><h3>${['failed', 'partial'].includes(job.status) ? '失败原因' : '任务提示'}</h3>${error ? `<p>${esc(error)}</p>` : ''}${imageIssues.length ? `<ul>${imageIssues.join('')}</ul>` : ''}</div>` : !hasPreview && !processing ? `<p class="empty-note">${job.status === 'expired' ? '素材已过期。' : '暂无可预览的结果。'}</p>` : ''}
+    ${image && (job.chargedCredits || job.refundedCredits) ? `<p class="asset-detail-meta">${[job.chargedCredits && `已结算 ${job.chargedCredits} 积分`, job.refundedCredits && `已退回 ${job.refundedCredits} 积分`].filter(Boolean).map(esc).join(' · ')}</p>` : ''}
+    <details class="asset-prompt"><summary>生成提示词</summary><p>${esc(job.parameters.prompt)}</p></details>
+    ${canRefresh ? `<button type="button" class="button" data-asset-refresh>${job.status === 'failed' ? '刷新状态' : '刷新链接'}</button>` : ''}`);
+}
+
 function taskRecords() {
-  if (currentRecordTab() === 'image') return state.images;
-  if (currentRecordTab() === 'generation') return state.generations;
   return state.publications.filter(item => (state.taskTab === 'all' || item.status === state.taskTab || state.taskTab === 'publishing' && ['queued', 'queued_upstream', 'submitting'].includes(item.status)) &&
     (!state.taskAccount || item.accountId === state.taskAccount) && item.title.toLowerCase().includes(state.taskSearch.trim().toLowerCase()));
 }
 
 function renderTasks() {
-  const assets = state.page === 'assets';
   const tabScroll = document.querySelector('.task-panel > .tabs')?.scrollLeft || 0;
   state.taskRows = listBatchSize;
   const selectedIndex = taskRecords().findIndex(item => item.id === state.taskId);
   if (selectedIndex >= listBatchSize) state.taskRows = Math.ceil((selectedIndex + 1) / listBatchSize) * listBatchSize;
   main.innerHTML = `<section class="page tasks-page">
-    ${assets ? heading('我的资产', '查看生成任务和工作台中已上传的文件。') : heading('发布任务', '查看预约时间和发布结果。')}
-    <div class="tasks-layout"><div class="panel task-panel"><div class="tabs${assets ? ' asset-tabs' : ''}" aria-label="${assets ? '资产类型' : '筛选任务'}">${assets ? assetNav() : Object.entries(tabs).map(([key, label]) => `<button data-action="task-tab" data-tab="${key}" aria-pressed="${key === state.taskTab}">${label}</button>`).join('')}</div>
-    <div class="toolbar"${assets ? ' hidden' : ''}><label class="search">${icon('search', 17)}<input id="task-search" aria-label="搜索作品标题" placeholder="搜索作品标题" value="${esc(state.taskSearch)}"></label>
+    ${heading('发布任务', '查看预约时间和发布结果。')}
+    <div class="tasks-layout"><div class="panel task-panel"><div class="tabs" aria-label="筛选任务">${Object.entries(tabs).map(([key, label]) => `<button data-action="task-tab" data-tab="${key}" aria-pressed="${key === state.taskTab}">${label}</button>`).join('')}</div>
+    <div class="toolbar"><label class="search">${icon('search', 17)}<input id="task-search" aria-label="搜索作品标题" placeholder="搜索作品标题" value="${esc(state.taskSearch)}"></label>
     <select id="task-account" aria-label="筛选目标账号"><option value="">全部账号</option>${state.accounts.map(item => `<option value="${item.id}"${selected(item.id, state.taskAccount)}>${esc(item.name)}</option>`).join('')}</select></div><div id="task-table" class="record-scroll" tabindex="0" role="region" aria-label="任务列表"></div></div><aside id="task-detail" class="panel task-detail" tabindex="0" aria-label="任务详情" hidden></aside></div>
   </section>`;
   document.querySelector('.task-panel > .tabs').scrollLeft = tabScroll;
@@ -1393,14 +1487,14 @@ function renderTasks() {
 function renderTaskTable(content, count, total, reset) {
   const table = document.querySelector('#task-table');
   const scrollTop = reset ? 0 : table.scrollTop;
-  table.setAttribute('aria-label', currentRecordTab() === 'image' ? '图片生成任务列表' : currentRecordTab() === 'generation' ? '视频生成任务列表' : '发布任务列表');
+  table.setAttribute('aria-label', '发布任务列表');
   table.innerHTML = content + (total ? batchFooter(count, total, 'tasks') : '');
   table.scrollTop = scrollTop;
   fillListPanel('task-table', 'tasks');
 }
 
 function loadTaskBatch() {
-  if (!['tasks','assets'].includes(state.page) || state.page === 'assets' && state.assetTab === 'files' || state.taskRows >= taskRecords().length) return;
+  if (state.page !== 'tasks' || state.taskRows >= taskRecords().length) return;
   state.taskRows += listBatchSize;
   updateTasks();
 }
@@ -1411,16 +1505,6 @@ function updateTasks({ reset = false } = {}) {
   if (reset) { state.taskRows = listBatchSize; state.taskId = ''; }
   const rows = taskRecords();
   const visible = rows.slice(0, state.taskRows);
-  if (currentRecordTab() === 'image') {
-    detail.hidden = true;
-    renderTaskTable(rows.length ? `<table><thead><tr><th>图片任务</th><th>生成模型</th><th>张数</th><th>创建时间</th><th>状态</th><th>操作</th></tr></thead><tbody>${visible.map(task => `<tr><td><div class="task-work">${thumbnail(task.results.find(item => item.url)?.url)}<strong>${esc(task.parameters.prompt.slice(0, 70))}</strong></div></td><td>${esc(imageModelName(task))}</td><td>${task.parameters.n}</td><td>${dateFormat(task.created)}</td><td>${imageBadge(task)}${generationError(task.error || task.results.find(item => item.error)?.error, true)}</td><td><button class="text-button" data-action="open-image-result" data-id="${esc(task.id)}">查看图片</button></td></tr>`).join('')}</tbody></table>` : empty('还没有图片生成任务', '在 BIAI Agent 描述你想生成的图片。', 'image'), visible.length, rows.length, reset);
-    return;
-  }
-  if (currentRecordTab() === 'generation') {
-    detail.hidden = true;
-    renderTaskTable(rows.length ? `<table><thead><tr><th>视频任务</th><th>生成模型</th><th>时长</th><th>创建时间</th><th>状态</th><th>操作</th></tr></thead><tbody>${visible.map(video => `<tr><td><div class="task-work">${thumbnail(video.coverUrl)}<strong>${esc(video.parameters.prompt.slice(0, 70))}</strong></div></td><td>${esc(modelName(video))}</td><td>${durationLabel(video.parameters.duration)}</td><td>${dateFormat(video.created)}</td><td>${generationBadge(video)}${generationError(video.error, true)}</td><td><button class="text-button" data-action="preview-video" data-id="${esc(video.id)}">查看视频</button></td></tr>`).join('')}</tbody></table>` : empty('还没有视频生成任务', '在 BIAI Agent 发起视频生成。', 'video'), visible.length, rows.length, reset);
-    return;
-  }
   renderTaskTable(rows.length ? `<table><thead><tr><th>作品</th><th>目标账号</th><th>预约时间</th><th>状态</th><th>操作</th></tr></thead><tbody>${visible.map(item => {
     const account = taskAccount(item);
     return `<tr${state.taskId === item.id ? ' class="selected-row"' : ''}><td><div class="task-work">${thumbnail(item.coverUrl || findVideo(item.generationId)?.coverUrl)}<strong>${esc(item.title)}</strong></div></td><td>${platformIcon(account?.platform)} ${esc(account?.name ?? item.accountId)}</td><td>${item.planned ? `${dateFormat(item.planned, item.zone)}<small>${zoneLabels[item.zone] || esc(item.zone)}</small>` : '立即'}</td><td>${publicationBadge(item.status)}</td><td><div class="task-row-actions"><button class="text-button" data-action="task" data-id="${esc(item.id)}">详情</button>${item.canRepublish ? retryPublicationButton(item, 'text-button') : ''}</div></td></tr>`;
@@ -2022,13 +2106,57 @@ function handleMediaError(event) {
   if (event.target instanceof HTMLVideoElement || event.target.closest?.('.asset-file-dialog .media-preview') && event.target.matches('img, audio')) {
     const hint = event.target.parentElement.querySelector('[data-media-error]');
     if (hint) hint.hidden = false;
-  } else if (event.target instanceof HTMLImageElement && event.target.closest('.thumbnail, .attachment-thumb, .account-avatar')) {
+  } else if (event.target instanceof HTMLImageElement && event.target.closest('.thumbnail, .asset-thumbnail, .attachment-thumb, .account-avatar')) {
     event.target.hidden = true;
   }
 }
 main.addEventListener('error', handleMediaError, true);
 videoDialog.addEventListener('error', handleMediaError, true);
 fileDialog.addEventListener('error', handleMediaError, true);
+assetDialog.addEventListener('error', handleMediaError, true);
+assetDialog.addEventListener('close', () => {
+  if (assetDialog.open) return;
+  const { id, kind } = assetDialog.dataset;
+  assetDialog.replaceChildren();
+  delete assetDialog.dataset.id;
+  delete assetDialog.dataset.kind;
+  if (state.page !== 'assets' || kind !== state.assetTab) return;
+  const list = main.querySelector('#asset-list');
+  ([...(list?.querySelectorAll('.asset-entry') ?? [])].find(button => button.dataset.id === id) || list)?.focus({ preventScroll: true });
+});
+assetDialog.addEventListener('click', async event => {
+  const link = event.target.closest('a[href^="#"]');
+  if (link) {
+    event.preventDefault();
+    assetDialog.close();
+    if (location.hash === link.hash) navigate();
+    else location.hash = link.hash;
+    return;
+  }
+  const { id, kind } = assetDialog.dataset;
+  const preview = event.target.closest('[data-asset-preview]');
+  if (preview) { renderImageDialog(id, Number(preview.dataset.assetPreview)); return; }
+  const refresh = event.target.closest('[data-asset-refresh]');
+  if (!refresh || refresh.disabled) return;
+  const image = kind === 'image';
+  const mode = state.mode;
+  const isCurrent = () => assetDialog.open && assetDialog.dataset.id === id && assetDialog.dataset.kind === kind && state.mode === mode;
+  refresh.disabled = true;
+  const notice = assetDialog.querySelector('[data-asset-error]');
+  notice.hidden = true;
+  try {
+    const task = await request(`${image ? 'images' : 'generations'}/${encodeURIComponent(id)}/refresh`, {}, mode);
+    if (mode !== state.mode) return;
+    upsert(image ? state.images : state.generations, task);
+    if (state.page === 'assets') renderAssetJobs();
+    if (isCurrent()) {
+      showAssetJob(kind, id);
+      (assetDialog.querySelector('[data-asset-refresh]') || assetDialog.querySelector('[autofocus]'))?.focus({ preventScroll: true });
+    }
+  } catch (error) {
+    if (isCurrent()) { notice.textContent = error.message; notice.hidden = false; }
+  } finally { refresh.disabled = false; }
+});
 fileDialog.addEventListener('close', () => { fileDialog.innerHTML = ''; });
 fileDialog.addEventListener('click', event => {
   const link = event.target.closest('a[href^="#"]');
@@ -2093,11 +2221,27 @@ videoDialog.addEventListener('close', () => {
 });
 imageDialog.addEventListener('close', () => { if (!imageDialog.open) imageDialog.replaceChildren(); });
 
+function changeAssetFilter(control) {
+  const key = control.dataset.assetFilter;
+  if (!key) return;
+  const kind = state.assetTab;
+  const filters = assetFilters[kind];
+  if (filters[key] === control.value) return;
+  filters[key] = control.value;
+  filters.scroll = 0;
+  if (kind === 'files') void loadAssetFiles(true);
+  else {
+    filters.limit = listBatchSize;
+    main.querySelector('#asset-list').scrollTop = 0;
+    renderAssetJobs();
+  }
+}
+
 main.addEventListener('input', event => {
   const { target } = event;
   if (target.id === 'account-search') { state.accountSearch = target.value; updateAccounts({ reset: true }); }
   if (target.id === 'task-search') { state.taskSearch = target.value; updateTasks({ reset: true }); }
-  if (target.id === 'asset-search') void loadAssetFiles(true);
+  if (target.id === 'asset-search') changeAssetFilter(target);
   if (target.form?.dataset.id && target.tagName !== 'SELECT' && !['checkbox', 'radio'].includes(target.type)) changeDraft(target.form, target);
 });
 
@@ -2111,7 +2255,7 @@ main.addEventListener('change', event => {
   if (target.id === 'attachment-files') void uploadAttachments(target);
   if (target.id === 'conversation-history' && target.value) void changeConversation(target.value);
   if (target.id === 'task-account') { state.taskAccount = target.value; updateTasks({ reset: true }); }
-  if (['asset-type', 'asset-source'].includes(target.id)) void loadAssetFiles(true);
+  if (target.matches('select[data-asset-filter]')) changeAssetFilter(target);
   if (target.form?.dataset.id) changeDraft(target.form, target);
   if (target.name === 'provider') {
     if (target.form.dataset.name === 'storage') {
@@ -2127,7 +2271,10 @@ main.addEventListener('change', event => {
 main.addEventListener('scroll', event => {
   const target = event.target;
   if (target.id === 'task-table' && target.clientHeight > 0 && target.scrollHeight - target.clientHeight - target.scrollTop <= 24) loadTaskBatch();
-  if (target.id === 'asset-file-table' && target.clientHeight > 0 && target.scrollHeight - target.clientHeight - target.scrollTop <= 24) void loadAssetFiles();
+  if (target.id === 'asset-list') {
+    assetFilters[state.assetTab].scroll = target.scrollTop;
+    if (target.clientHeight > 0 && target.scrollHeight - target.clientHeight - target.scrollTop <= 24 && !(state.assetTab === 'files' && filePage?.error)) void loadMoreAssets();
+  }
   const list = target.id === 'account-table' ? 'accounts' : target.id === 'account-works' ? 'works' : '';
   if (list && target.clientHeight > 0 && target.scrollHeight - target.clientHeight - target.scrollTop <= 24) loadAccountBatch(list);
 }, true);
@@ -2175,13 +2322,14 @@ main.addEventListener('click', async event => {
       break;
     case 'work-data': showWorkData(state.accountWorkPage?.list.find(item => workKey(item) === id)); break;
     case 'load-task-list': loadTaskBatch(); break;
-    case 'asset-more': void loadAssetFiles(); break;
+    case 'asset-more': void loadMoreAssets(); break;
+    case 'asset-task': showAssetJob(state.assetTab, id); break;
     case 'asset-file': {
       const mode = state.mode;
       control.disabled = true;
       try {
         const file = await request(`assets/files/${encodeURIComponent(id)}`);
-        if (control.isConnected && state.mode === mode) showUploadedFile(file);
+        if (control.isConnected && state.mode === mode) showUploadedFile(file, true);
       } catch (error) { notify(error.message); }
       finally { control.disabled = false; }
       break;
@@ -2229,10 +2377,6 @@ main.addEventListener('click', async event => {
     }
     case 'open-video': offerVideo(id, JSON.parse(control.dataset.intent || '{}')); break;
     case 'preview-image': renderImageDialog(id, Number(control.dataset.index)); break;
-    case 'open-image-result':
-      state.chat.push({ type: 'image-result', id }); saveChat();
-      if (state.page !== 'agent') location.hash = '#agent'; else renderChat();
-      break;
     case 'refresh-image': {
       control.disabled = true;
       const mode = state.mode;
@@ -2373,8 +2517,12 @@ async function sync({ poll = false } = {}) {
     const preview = videoChanges.find(video => video.id === videoDialog.dataset.videoId);
     if (preview) renderVideoDialog(preview);
   }
-  const activeAssetChanged = state.assetTab === 'generation' ? videoChanges.length : state.assetTab === 'image' && imageChanges.length;
-  if ((state.page === 'tasks' && tasksChanged) || (state.page === 'assets' && activeAssetChanged)) updateTasks();
+  if (state.page === 'tasks' && tasksChanged) updateTasks();
+  if (state.page === 'assets') {
+    const changes = state.assetTab === 'generation' ? videoChanges : state.assetTab === 'image' ? imageChanges : [];
+    if (changes.length) renderAssetJobs();
+    if (assetDialog.open && changes.some(job => job.id === assetDialog.dataset.id)) showAssetJob(state.assetTab, assetDialog.dataset.id);
+  }
   if (state.page === 'accounts' && tasksChanged) void loadAccountWorks({ quiet: true });
   if (state.page === 'agent' && !state.chat.length && nextVideos) renderAgentHome(main.querySelector('.agent-page'));
   if (state.page === 'agent' && state.chat.length && videoChanges.length) {
@@ -2398,6 +2546,8 @@ async function loadMode() {
   if (imageDialog.open) imageDialog.close();
   if (videoDialog.open) videoDialog.close();
   if (fileDialog.open) fileDialog.close();
+  if (assetDialog.open) assetDialog.close();
+  filePage = null;
   if (publicationRetryDialog.open) publicationRetryDialog.close();
   if (accountDataDialog?.open) accountDataDialog.close();
   modeSelect.disabled = true;

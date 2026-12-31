@@ -18,7 +18,7 @@ async function until(check, label) {
   throw new Error(`Timed out: ${label}`);
 }
 
-async function app({ agentReply, initialAccounts, initialPublications, initialGenerations, initialImages, initialConversations, initialProjects = [], agentPlanner, agentEnabled, initialTags, retryPublish, historyWorks = mockAccountWorks, mobile = false, savedMode = 'mock', publicDemo = false } = {}) {
+async function app({ agentReply, initialAccounts, initialPublications, initialGenerations, initialImages, initialConversations, initialProjects = [], initialFiles = [], agentPlanner, agentEnabled, initialTags, retryPublish, historyWorks = mockAccountWorks, mobile = false, savedMode = 'mock', publicDemo = false } = {}) {
   const { window } = new JSDOM('', { url: 'https://example.com/agent/', runScripts: 'outside-only', pretendToBeVisual: true });
   if (savedMode !== null) window.sessionStorage.setItem('biai:/agent/-mode', savedMode);
   window.matchMedia = () => ({ matches: mobile, addEventListener() {} });
@@ -45,6 +45,14 @@ async function app({ agentReply, initialAccounts, initialPublications, initialGe
     try {
       const workPage = path.match(/^accounts\/(\d+)\/works\?(.+)$/);
       const query = workPage && new URLSearchParams(workPage[2]);
+      if (path.startsWith('assets/files?')) {
+        const filter = new URLSearchParams(path.split('?')[1]);
+        const items = initialFiles.filter(file => (!filter.get('type') || file.type === filter.get('type')) &&
+          (!filter.get('source') || file.source === filter.get('source')) && file.name.includes(filter.get('q') || ''));
+        const offset = Number(filter.get('offset') || 0);
+        return { ok: true, status: 200, json: async () => ({ items: items.slice(offset, offset + 20), nextOffset: offset + 20 < items.length ? offset + 20 : null }) };
+      }
+      if (path.startsWith('assets/files/')) return { ok: true, status: 200, json: async () => initialFiles.find(file => file.id === path.split('/').at(-1)) };
       let data = workPage ? await historyWorks(workPage[1], Number(query.get('pageNo')), {
         source: query.get('source') ?? 'all', order: query.get('order') ?? 'newest',
         publications: (initialPublications || []).filter(item => item.accountId === workPage[1])
@@ -616,21 +624,22 @@ test('publication, video and image tabs each append 20 records until the final p
   const ui=await taskPage(); const {document}=ui;
   try {
     for(const [tab,total] of [['all',83],['scheduled',28],['publishing',27],['completed',28],['generation',57],['image',43]]) {
-      if (!['generation','image'].includes(tab)) document.querySelector(`[data-action="task-tab"][data-tab="${tab}"]`).click();
+      const assets = ['generation','image'].includes(tab);
+      if (!assets) document.querySelector(`[data-action="task-tab"][data-tab="${tab}"]`).click();
       else {
         ui.window.location.hash = '#assets/' + tab;
         await until(() => document.querySelector(`.asset-tabs a[href="#assets/${tab}"][aria-current="page"]`), 'asset tab');
       }
-      const container=document.querySelector('#task-table');
-      assert.equal(container.querySelectorAll('tbody tr').length,20,tab);
+      const container=document.querySelector(assets ? '#asset-list' : '#task-table');
+      const rowSelector = assets ? '.asset-row' : 'tbody tr';
+      assert.equal(container.querySelectorAll(rowSelector).length,20,tab);
       for(let count=40;count<total+20;count+=20){
         scrollBottom(ui,container);
-        assert.equal(container.querySelectorAll('tbody tr').length,Math.min(count,total),tab);
+        assert.equal(container.querySelectorAll(rowSelector).length,Math.min(count,total),tab);
         assert.equal(container.scrollTop,1700,tab);
       }
-      assert.equal(container.querySelector('[data-action="load-task-list"]'),null,tab);
-      assert.ok(container.textContent.includes(`已显示全部 ${total} 条`),tab);
-      assert.equal(document.querySelector('.task-panel > .toolbar').hidden,['generation','image'].includes(tab));
+      assert.equal(container.querySelector(assets ? '[data-action="asset-more"]' : '[data-action="load-task-list"]'),null,tab);
+      assert.ok(container.textContent.includes(assets ? `已显示 ${total} / ${total} 条` : `已显示全部 ${total} 条`),tab);
     }
   } finally { await ui.close(); }
 });
@@ -704,19 +713,53 @@ test('video and image actions remain available after loading later batches', asy
   try {
     assert.ok(!document.querySelector('[data-tab="generation"]'));
     ui.window.location.hash = '#assets/generation';
-    await until(() => document.querySelector('#task-table[aria-label="视频生成任务列表"]'), 'video assets');
-    scrollBottom(ui,document.querySelector('#task-table'));
-    document.querySelector('[data-action="preview-video"][data-id="video-35"]').click();
-    assert.equal(document.querySelector('#video-dialog').open,true);
-    assert.ok(document.querySelector('#video-dialog video').src.includes('example.com/video.mp4'));
-    document.querySelector('#video-dialog').close();
+    const videos = await until(() => document.querySelector('#asset-list[aria-label="视频生成任务列表"]'), 'video assets');
+    scrollBottom(ui,videos);
+    const video = document.querySelector('[data-action="asset-task"][data-id="video-35"]');
+    assert.match(video.textContent, /^详情/);
+    video.click();
+    assert.equal(document.querySelector('#asset-detail-dialog').open,true);
+    assert.ok(document.querySelector('#asset-detail-dialog video').src.includes('example.com/video.mp4'));
+    document.querySelector('#asset-detail-dialog').close();
+    assert.equal(document.activeElement, video);
     ui.window.location.hash = '#assets/image';
-    await until(() => document.querySelector('#task-table[aria-label="图片生成任务列表"]'), 'image assets');
-    scrollBottom(ui,document.querySelector('#task-table'));
-    document.querySelector('[data-action="open-image-result"][data-id="image-35"]').click();
-    await until(()=>document.querySelector('[data-image-result="image-35"]'),'image result from a later page');
-    document.querySelector('[data-action="preview-image"][data-id="image-35"]').click();
+    const images = await until(() => document.querySelector('#asset-list[aria-label="图片生成任务列表"]'), 'image assets');
+    scrollBottom(ui,images);
+    document.querySelector('[data-action="asset-task"][data-id="image-35"]').click();
+    document.querySelector('#asset-detail-dialog [data-asset-preview]').click();
     assert.equal(document.querySelector('#image-dialog').open,true);
+    assert.equal(ui.window.location.hash,'#assets/image');
+  } finally { await ui.close(); }
+});
+
+test('mobile assets retain file filters across tabs and open file details in place', async () => {
+  const file = { id:'reference', name:'商品展示参考图.avif', type:'image', size:2048, source:'project-reference',
+    created:Date.now(), available:true, relations:[{kind:'project',id:'project-1',title:'新品推广'}] };
+  const documentFile = { id:'document', name:'操作指南.pdf', type:'document', source:'conversation', created:Date.now() };
+  const ui = await app({ mobile:true, initialFiles:[file, documentFile] });
+  try {
+    const { document, window } = ui;
+    window.location.hash='#assets';
+    const list = await until(() => document.querySelector('#asset-list .asset-rows')?.parentElement, 'asset files');
+    assert.equal(list.querySelectorAll('.asset-row').length,2);
+    assert.equal(list.querySelectorAll('.asset-size')[1].textContent, '—');
+    ui.change(document.querySelector('[data-asset-filter="source"]'),'project-reference');
+    await until(() => list.querySelectorAll('.asset-row').length === 1, 'filtered asset files');
+    const button = list.querySelector('[data-action="asset-file"]');
+    assert.match(button.textContent, /^详情/);
+    button.click();
+    const detail = await until(() => document.querySelector('#asset-detail-dialog[open]'), 'asset details');
+    assert.match(detail.querySelector('h2').textContent,/商品展示参考图/);
+    assert.ok(detail.querySelector('a[download]'));
+    assert.ok(detail.querySelector('a[href="#projects/project-1"]'));
+    detail.close();
+    assert.equal(document.activeElement, button);
+    window.location.hash='#assets/image';
+    await until(() => document.querySelector('[data-asset-view="image"]'), 'image list');
+    window.location.hash='#assets/files';
+    await until(() => document.querySelector('[data-asset-view="files"]'), 'return to file list');
+    assert.equal(document.querySelector('[data-asset-filter="source"]').value,'project-reference');
+    assert.equal(document.querySelectorAll('#asset-list .asset-row').length,1);
   } finally { await ui.close(); }
 });
 
@@ -827,17 +870,20 @@ test('generation errors retain full safe text in chat, lists and dialogs with ke
     trigger.click(); assert.equal(tooltip.hidden, true);
     assert.ok(document.querySelector('[data-image-result]').textContent.includes('第一张校验失败'));
     window.location.hash = '#assets/generation';
-    await until(() => document.querySelector('#task-table[aria-label="视频生成任务列表"]'), 'video assets');
-    assert.equal(document.querySelector('#task-table .error-summary').textContent, reason);
-    document.querySelector('[data-action="preview-video"]').click();
-    const dialogTrigger = document.querySelector('#video-dialog [data-error-detail]');
-    dialogTrigger.click();
-    assert.equal(tooltip.closest('dialog')?.id, 'video-dialog');
-    assert.equal(tooltip.textContent, reason);
-    document.querySelector('#video-dialog').close();
+    await until(() => document.querySelector('#asset-list[aria-label="视频生成任务列表"]'), 'video assets');
+    assert.equal(document.querySelector('#asset-list .error-summary').textContent, reason);
+    assert.equal(document.querySelector('#asset-list [data-action="preview-video"]'), null);
+    document.querySelector('#asset-list [data-action="asset-task"]').click();
+    const detail = document.querySelector('#asset-detail-dialog');
+    assert.equal(detail.querySelector('.asset-error-block p').textContent, reason);
+    assert.equal(detail.querySelector('video, img'), null);
+    detail.close();
     window.location.hash = '#assets/image';
-    await until(() => document.querySelector('#task-table[aria-label="图片生成任务列表"]'), 'image assets');
-    assert.equal(document.querySelector('#task-table .error-summary').textContent, reason);
+    await until(() => document.querySelector('#asset-list[aria-label="图片生成任务列表"]'), 'image assets');
+    assert.equal(document.querySelector('#asset-list .error-summary').textContent, reason);
+    document.querySelector('#asset-list [data-action="asset-task"]').click();
+    assert.ok(detail.textContent.includes('第一张校验失败'));
+    assert.equal(detail.querySelector('[data-asset-preview]'), null);
   } finally { await ui.close(); }
 });
 
