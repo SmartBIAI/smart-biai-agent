@@ -43,6 +43,7 @@ COPY image-jobs.mjs generation-models.js ./
 COPY agent.mjs agent-mock.mjs ./
 COPY web-sessions.mjs ./
 COPY account-tags.mjs social-data.mjs account-works.mjs ./
+COPY upload-assets.mjs ./
 COPY automation.mjs automation-draft.mjs ./
 COPY content-operations.mjs campaign-production.mjs campaign-usage.mjs ./
 COPY project-intake.mjs project-sources.mjs project-pdf.mjs ./

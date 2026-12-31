@@ -50,7 +50,7 @@ const appPath = new URL('.', import.meta.url).pathname;
 const conversationKey = appPath === '/' ? 'biai' : `biai:${appPath}`;
 const savedMode = sessionStorage.getItem(`${conversationKey}-mode`);
 const publicDemo = document.documentElement.dataset.publicDemo === 'true';
-const pages = { agent: '智能助手', accounts: '社媒账号', projects: '项目管理', campaigns: '推广计划', creation: '内容制作', automation: '自动化任务', tasks: '发布任务', settings: '连接设置' };
+const pages = { agent: '智能助手', accounts: '社媒账号', projects: '项目管理', campaigns: '推广计划', creation: '内容制作', automation: '自动化任务', tasks: '发布任务', assets: '我的资产', settings: '连接设置' };
 const main = document.querySelector('#main');
 const navigation = document.querySelector('#navigation');
 const shell = main.closest('.shell');
@@ -60,6 +60,8 @@ const mobileNavigation = document.querySelector('#mobile-navigation');
 const moreDialog = document.querySelector('#mobile-more');
 const videoDialog = document.querySelector('#video-dialog');
 const imageDialog = document.querySelector('#image-dialog');
+const fileDialog = document.querySelector('#file-dialog');
+const publicationRetryDialog = document.querySelector('#publication-retry-dialog');
 const accountDataDialog = document.querySelector('#account-data-dialog');
 const zoneLabels = {
   'Asia/Shanghai': '上海', 'Asia/Tokyo': '东京', 'America/New_York': '纽约',
@@ -76,7 +78,7 @@ const state = {
   page: '', accounts: [], models: [], imageModels: [], settings: {}, generations: [], images: [], publications: [],
   chat: [], drafts: new Map(), intentBusy: false, agentPending: false, formBusy: 0, uploadBusy: false, attachments: [], accountId: '', accountFilter: '', accountSearch: '',
   accountCountry: '', accountRows: 20, workTab: 'all', workOrder: 'newest', accountWorkPage: null, accountSync: null, socialSync: null, accountDetailOpen: false, accountBatch: false,
-  taskTab: 'all', taskId: '', taskSearch: '', taskAccount: '', taskRows: 20, loaded: false,
+  taskTab: 'all', taskId: '', taskSearch: '', taskAccount: '', taskRows: 20, assetTab: 'files', loaded: false,
   mode: publicDemo || savedMode === 'mock' ? 'mock' : 'live', issues: {},
   history: [], conversation: null, historyBusy: false
 };
@@ -104,11 +106,14 @@ const automationControls = createAutomationControls({ document, main, request, n
 const contentControls=createContentControls({document,main,request,notify,escape:esc,formatDate:dateFormat,appPath,icon,preparePublication: draftRecordingPublication,
   context:()=>({page:state.page,mode:state.mode,accounts:state.accounts.map(account=>({...account,tags:accountTagControls.tagsFor(account)})),models:state.models,zone:defaultZone(),mayPublish,video:findVideo}),
   upload:uploadProjectFile});
-async function uploadProjectFile(file,kind){
+async function uploadProjectFile(file, kind, source, contextId){
     const max=kind==='document'?12:100;
     if(!file.size||file.size>max*1024*1024)throw Error('请选择非空且不超过 '+max+' MB 的文件。');
     const endpoint=kind==='document'?'projects/documents':'files';
-    const response=await fetch(appPath+'api/'+endpoint,{method:'POST',headers:{'Content-Type':'application/octet-stream','X-File-Name':encodeURIComponent(file.name)},body:file});
+    const headers = {'Content-Type':'application/octet-stream','X-File-Name':encodeURIComponent(file.name)};
+    if (source) headers['X-BIAI-Upload-Source'] = source;
+    if (contextId) headers['X-BIAI-Upload-Context'] = contextId;
+    const response=await fetch(appPath+'api/'+endpoint,{method:'POST',headers,body:file});
     if(response.status===401)return loginRequired();const result=await response.json();if(!response.ok)throw Error(result.error||'素材上传失败。');return result;
 }
 const accountTagControls = createAccountTagControls({ document, request, notify, getMode: () => state.mode, getAccounts: () => state.accounts,
@@ -327,6 +332,10 @@ function notify(message) {
 
 function navigate() {
   const hash = location.hash.slice(1).split('/');
+  if (hash[0] === 'tasks' && ['images', 'generation'].includes(hash[1])) {
+    location.replace(hash[1] === 'images' ? '#assets/image' : '#assets/generation');
+    return;
+  }
   const previousPage = state.page;
   const wasAccountDetail = state.accountDetailOpen;
   state.page = Object.hasOwn(pages, hash[0]) ? hash[0] : 'agent';
@@ -334,11 +343,12 @@ function navigate() {
   const accountRoute = state.page === 'accounts' && hash[1];
   state.accountDetailOpen = Boolean(accountRoute);
   if (state.page === 'tasks' && hash[1]) {
-    state.taskId = hash[1] === 'images' ? '' : hash[1];
-    state.taskTab = hash[1] === 'images' ? 'image' : 'all';
+    state.taskId = hash[1];
+    state.taskTab = 'all';
     state.taskAccount = '';
     state.taskSearch = '';
   }
+  if (state.page === 'tasks' && previousPage === 'assets' && !hash[1]) state.taskId = '';
   if (accountRoute && findAccount(hash[1])) {
     state.accountId = hash[1];
     if (!history.state?.accountFromList) {
@@ -360,13 +370,24 @@ function navigate() {
   }
   if (state.page === 'automation') { automationControls.render(hash[1], hash[2]); return; }
   if (state.page === 'creation') { void contentControls.renderCreation(); return; }
+  if (state.page === 'assets') {
+    state.assetTab = ['image', 'generation'].includes(hash[1]) ? hash[1] : 'files';
+    renderAssets(hash[2]);
+    return;
+  }
   if (['projects','campaigns'].includes(state.page)) { contentControls.render(state.page,hash[1]); return; }
   ({ agent: renderAgent, accounts: renderAccounts, tasks: renderTasks, settings: renderSettings })[state.page]();
+  if (state.page === 'agent' && hash[1] && state.history.some(item => item.id === hash[1]) && hash[1] !== state.conversation?.id) {
+    void changeConversation(hash[1]);
+  }
 }
 
 function renderNavigation() {
   const navLink = (key, label) => `<a href="#${key}" title="${pages[key]}"${key === state.page ? ' aria-current="page"' : ''}>${icon(key === 'agent' ? 'sparkle' : key)}<span>${label}</span></a>`;
-  navigation.innerHTML = Object.entries(pages).map(([key, label]) => navLink(key, label)).join('');
+  navigation.innerHTML = Object.entries(pages).filter(([key]) => key !== 'assets').map(([key, label]) => navLink(key, label)).join('');
+  const assetsLink = document.querySelector('#assets-link');
+  if (state.page === 'assets') assetsLink.setAttribute('aria-current', 'page');
+  else assetsLink.removeAttribute('aria-current');
   breadcrumb.textContent = pages[state.page];
   shell.dataset.page = state.page;
   shell.classList.toggle('account-route-open', state.accountDetailOpen);
@@ -402,6 +423,9 @@ function openMobileSheet(title, options) {
   moreDialog.showModal();
 }
 
+document.querySelector('.topbar-actions').insertAdjacentHTML('afterbegin',
+  `<a id="assets-link" class="tutorial-link" href="#assets">${icon('projects',17)}我的资产</a>`);
+
 document.body.classList.add('workbench-ui');
 breadcrumb.insertAdjacentHTML('beforebegin', `<button type="button" id="sidebar-toggle" class="icon-button" aria-controls="navigation">${icon('sidebar',21)}</button><a class="mobile-brand" href="#agent"><img src="${appPath}brand/biai-logo-64.png" srcset="${appPath}brand/biai-logo-128.png 2x" width="30" height="30" alt=""><span>BIAI Agent</span></a>`);
 const sidebarToggle = document.querySelector('#sidebar-toggle');
@@ -418,8 +442,8 @@ sidebarToggle.addEventListener('click', () => setSidebar(!shell.classList.contai
 mobileNavigation.hidden = false;
 mobileNavigation.addEventListener('click', event => {
   if (!event.target.closest('#open-more')) return;
-  const options = ['campaigns', 'creation', 'automation', 'settings'];
-  openMobileSheet('更多功能', `${options.map(key => `<a href="#${key}">${icon(key)}${pages[key]}${icon('chevron',16)}</a>`).join('')}<a href="${appPath}tutorial.html" target="_blank" rel="noopener">${icon('info')}使用教程${icon('diagonal',16)}</a><button type="button" data-mobile-mode>${icon('refresh')}切换到${state.mode === 'mock' ? '真实模式' : '模拟模式'}</button><a href="https://www.biaibiai.com/" target="_blank" rel="noreferrer">${icon('link')}访问 Smart BIAI${icon('diagonal',16)}</a>${state.access?.required ? '<button type="button" data-mobile-logout>退出登录</button>' : ''}`);
+  const options = ['campaigns', 'creation', 'assets', 'automation', 'settings'];
+  openMobileSheet('更多功能', `${options.map(key => `<a href="#${key}">${icon(key === 'assets' ? 'projects' : key)}${pages[key]}${icon('chevron',16)}</a>`).join('')}<a href="${appPath}tutorial.html" target="_blank" rel="noopener">${icon('info')}使用教程${icon('diagonal',16)}</a><button type="button" data-mobile-mode>${icon('refresh')}切换到${state.mode === 'mock' ? '真实模式' : '模拟模式'}</button><a href="https://www.biaibiai.com/" target="_blank" rel="noreferrer">${icon('link')}访问 Smart BIAI${icon('diagonal',16)}</a>${state.access?.required ? '<button type="button" data-mobile-logout>退出登录</button>' : ''}`);
 });
 moreDialog.addEventListener('click', event => {
   const control = event.target.closest('a, [data-mobile-logout], [data-mobile-mode], [data-account-shortcut]');
@@ -612,6 +636,7 @@ async function changeConversation(id) {
   try {
     if (!await flushConversation()) return;
     activateConversation(id ? await request(`conversations/${id}`) : null);
+    if (location.hash.startsWith('#agent/') && location.hash !== `#agent/${id}`) history.replaceState(null, '', '#agent');
     if (state.page === 'agent') renderAgent();
   } catch (error) { notify(error.message); }
   finally {
@@ -626,13 +651,15 @@ function renderAttached() {
   if (box) box.innerHTML = attachmentList(state.attachments, true);
 }
 
-function attachmentList(files, removable = false) {
+const videoAttachment = file => /\.(mp4|mov)$/i.test(file?.name ?? '');
+
+function attachmentList(files, removable = false, allowPublish = removable) {
   if (!Array.isArray(files) || !files.length) return '';
   return `<div class="attachment-list">${files.map((file, index) => {
     const url = `${appPath}api/files/${encodeURIComponent(file.id)}`;
     const image = /\.(jpg|jpeg|png|webp|avif)$/i.test(file.name);
     const symbol = image ? 'image' : /\.(mp4|mov)$/i.test(file.name) ? 'video' : /\.(mp3|wav)$/i.test(file.name) ? 'audio' : 'link';
-    return `<span class="attachment-chip"><a href="${url}" download><span class="attachment-thumb" aria-hidden="true">${icon(symbol, 18)}${image ? `<img src="${url}/preview" alt="" loading="lazy" decoding="async">` : ''}</span><span>${esc(file.name)}</span></a>${removable ? `<button class="icon-button" type="button" data-action="remove-file" data-index="${index}" aria-label="移除 ${esc(file.name)}">${icon('close', 13)}</button>` : ''}</span>`;
+    return `<span class="attachment-chip"><a href="${url}" download><span class="attachment-thumb" aria-hidden="true">${icon(symbol, 18)}${image ? `<img src="${url}/preview" alt="" loading="lazy" decoding="async">` : ''}</span><span>${esc(file.name)}</span></a>${allowPublish && videoAttachment(file) ? `<button class="text-button" type="button" data-action="draft-attachment" data-id="${esc(file.id)}">准备发布</button>` : ''}${removable ? `<button class="icon-button" type="button" data-action="remove-file" data-index="${index}" aria-label="移除 ${esc(file.name)}">${icon('close', 13)}</button>` : ''}</span>`;
   }).join('')}</div>`;
 }
 
@@ -655,7 +682,7 @@ async function uploadAttachments(input) {
       reportUpload(`正在上传 ${file.name}…`);
       try {
         const kind=/\.(docx|pdf|md|markdown|txt)$/i.test(file.name)?'document':'media';
-        const result=await uploadProjectFile(file,kind);
+        const result=await uploadProjectFile(file,kind,'conversation',state.conversation?.id);
         if(!result?.id)return;
         state.attachments.push(result);
         renderAttached();
@@ -699,7 +726,7 @@ function renderChat() {
   const latestAutomation = state.chat.findLast(item => ['draft','saved'].includes(item.automation?.kind));
   const latestContent=Object.fromEntries(['project','campaign'].map(entity=>[entity,state.chat.findLast(item=>item.operations?.entity===entity&&['draft','action','intake','saved'].includes(item.operations.kind))]));
   box.innerHTML = chatForDisplay().map(entry => {
-    if (entry.type === 'user') return `<div class="message user"><div class="bubble">${esc(entry.text)}${attachmentList(entry.files)}</div><div class="avatar user-avatar">${icon('accounts', 17)}</div></div>`;
+    if (entry.type === 'user') return `<div class="message user"><div class="bubble">${esc(entry.text)}${attachmentList(entry.files, false, true)}</div><div class="avatar user-avatar">${icon('accounts', 17)}</div></div>`;
     if (entry.automation) {
       if (entry.automation.kind === 'draft' && latestAutomation !== entry) return '';
       return assistant(`<p>${esc(entry.text)}</p>${automationControls.renderAgentCard(entry.automation, state.chat.indexOf(entry), latestAutomation === entry)}`);
@@ -727,7 +754,7 @@ function renderChat() {
       if (!task) return assistant('<p>这条发布任务暂不可查看。</p>');
       return assistant(`<div class="confirmed"><span class="confirmed-icon">${icon('check')}</span><div><strong>${task.planned ? '已确认排期' : '已确认发布'}</strong><p>${esc(task.title)} · ${esc(taskAccount(task)?.name)}${task.planned ? ` · ${dateFormat(task.planned, task.zone)} ${zoneLabels[task.zone] ?? esc(task.zone)}` : ''}</p></div><a class="button" href="#tasks/${task.id}">查看任务 ${icon('arrow', 15)}</a></div>`);
     }
-    return assistant(`<p>${esc(entry.text)}</p>${entry.mediaChoice ? entry.mediaChoice.chosen ? `<p class="field-note">已选择生成${entry.mediaChoice.chosen === 'image' ? '图片' : '视频'}</p>` : `<div class="detail-actions"><button class="button" data-action="choose-media" data-id="${esc(entry.mediaChoice.id)}" data-media-type="image">${icon('image')} 生成图片</button><button class="button" data-action="choose-media" data-id="${esc(entry.mediaChoice.id)}" data-media-type="video">${icon('video')} 生成视频</button></div>` : ''}${renderAgentTargets(entry.targets)}${entry.accounts?.length ? accountCards(entry.accounts) : ''}${entry.videos ? recentVideos(true, entry.intent) : ''}${entry.images ? '<a class="text-button" href="#tasks/images">查看图片生成任务</a>' : ''}`);
+    return assistant(`<p>${esc(entry.text)}</p>${entry.mediaChoice ? entry.mediaChoice.chosen ? `<p class="field-note">已选择生成${entry.mediaChoice.chosen === 'image' ? '图片' : '视频'}</p>` : `<div class="detail-actions"><button class="button" data-action="choose-media" data-id="${esc(entry.mediaChoice.id)}" data-media-type="image">${icon('image')} 生成图片</button><button class="button" data-action="choose-media" data-id="${esc(entry.mediaChoice.id)}" data-media-type="video">${icon('video')} 生成视频</button></div>` : ''}${renderAgentTargets(entry.targets)}${entry.accounts?.length ? accountCards(entry.accounts) : ''}${entry.videos ? recentVideos(true, entry.intent) : ''}${entry.images ? '<a class="text-button" href="#assets/image">查看图片生成任务</a>' : ''}`);
   }).join('') + (state.intentBusy ? assistant('<p class="muted">正在处理你的请求…</p>') : '');
   box.scrollTop = box.scrollHeight;
   if(state.agentPending)setAgentPending(true);
@@ -875,11 +902,16 @@ function renderPublicationDraft(draft) {
   const video = findVideo(draft.generationId);
   const account = findAccount(draft.accountId);
   const live = state.mode === 'live';
+  const attachment = draft.attachment;
+  const ossReady = state.settings.storage?.provider === 'oss' && state.settings.storage.ready;
+  const publishableAccounts = state.accounts.filter(mayPublish);
   const cover = draft.recording ? draft.recordingCover ? recordingMediaUrl(draft.recording, 'cover') : '' : video?.coverUrl;
   return `<form class="inner-card publish-form" data-id="${draft.id}" data-form="publication">
     <div class="card-header"><span class="card-icon">${icon('tasks')}</span><div><h3>发布确认</h3><p>检查发布账号、标题和时间。</p></div>${badge(live ? '将发布到所选账号' : '待确认', live ? 'orange' : 'purple')}</div>
-    <div class="draft-media">${thumbnail(cover)}<span><strong>${draft.recording ? '已审核成片' : '已选生成视频'}</strong><small>${draft.recording ? `第 ${draft.recording.revision} 版` : `视频可用至 ${dateFormat(video?.expiresAt, draft.zone)}`}</small></span></div>
-    <label>目标账号<select name="accountId" required><option value="">请选择目标账号</option>${state.accounts.filter(mayPublish).map(item => `<option value="${item.id}"${selected(item.id, draft.accountId)}>${esc(item.platform)} · ${esc(item.name)} · ${esc(accountCountry(item).label)}${accountTagControls.tagsFor(item).length ? ' · ' + esc(accountTagControls.tagsFor(item).map(tag => tag.name).join(' / ')) : ''}</option>`).join('')}</select></label>
+    <div class="draft-media">${thumbnail(cover)}<span><strong>${attachment ? esc(attachment.name) : draft.recording ? '已审核成片' : '已选生成视频'}</strong><small>${attachment ? '对话视频附件' : draft.recording ? `第 ${draft.recording.revision} 版` : `视频可用至 ${dateFormat(video?.expiresAt, draft.zone)}`}</small></span>${attachment ? `<button type="button" class="text-button" data-action="preview-upload" data-id="${esc(attachment.id)}">预览视频</button>` : ''}</div>
+    ${attachment && live ? `<p class="field-note">${ossReady ? '确认后先将视频上传到 OSS，再创建发布任务。' : '请先在<a href="#settings">连接设置</a>中配置阿里云 OSS。'}</p>` : ''}
+    <label>目标账号<select name="accountId" required><option value="">请选择目标账号</option>${publishableAccounts.map(item => `<option value="${item.id}"${selected(item.id, draft.accountId)}>${esc(item.platform)} · ${esc(item.name)} · ${esc(accountCountry(item).label)}${accountTagControls.tagsFor(item).length ? ' · ' + esc(accountTagControls.tagsFor(item).map(tag => tag.name).join(' / ')) : ''}</option>`).join('')}</select></label>
+    ${live && !publishableAccounts.length ? '<p class="field-note">请到<a href="#accounts">社媒账号</a>同步账号并确认授权状态。</p>' : ''}
     <label><span class="field-heading">发布标题 ${draft.recording ? '' : '<button class="text-button" type="button" data-action="fill-title">AI 补齐</button>'}</span><input name="title" maxlength="100" required placeholder="输入发布标题" value="${esc(draft.title)}"></label>
     <label data-description${account?.platform === 'YouTube' ? '' : ' hidden'}>视频描述<textarea name="description" rows="2" maxlength="1000" placeholder="可选">${esc(draft.description)}</textarea></label>
     <p class="field-note">封面 · ${cover ? (draft.recording ? '使用该版本成片的封面' : '使用生成服务返回的封面') : '无封面时留空'}</p>
@@ -1234,24 +1266,122 @@ function empty(title, detail, symbol = 'search') {
   return `<div class="empty"><span class="card-icon">${icon(symbol, 22)}</span><strong>${title}</strong><p>${detail}</p></div>`;
 }
 
-const tabs = { all: '全部', awaiting_review: '待审核', scheduled: '已排期', publishing: '发布中', completed: '已完成', generation: '视频生成任务', image: '图片生成任务' };
+const tabs = { all: '全部', awaiting_review: '待审核', scheduled: '已排期', publishing: '发布中', completed: '已完成', failed: '发布失败' };
+const assetTabs = { files: '上传文件', generation: '视频生成任务', image: '图片生成任务' };
+const fileSources = { conversation: '智能助手附件', 'project-document': '项目资料文档', 'project-reference': '项目参考素材',
+  'project-recording': '项目源视频', 'creation-recording': '内容制作原片', 'campaign-cover': '推广计划封面',
+  'automation-cover': '任务审核封面', legacy: '历史上传' };
+const fileTypes = { image: '图片', video: '视频', document: '文档', audio: '音频' };
+let filePage;
+
+const currentRecordTab = () => state.page === 'assets' ? state.assetTab : state.taskTab;
+
+function assetNav() {
+  return Object.entries(assetTabs).map(([key, label]) => `<a href="#assets/${key}"${key === state.assetTab ? ' aria-current="page"' : ''}>${label}</a>`).join('');
+}
+
+function renderAssets(id) {
+  filePage = null;
+  if (state.assetTab !== 'files') {
+    if (id) state.taskId = id;
+    renderTasks();
+    if (id) [...main.querySelectorAll('#task-table button[data-id]')].find(button => button.dataset.id === id)?.click();
+    return;
+  }
+  main.innerHTML = `<section class="page tasks-page assets-page">${heading('我的资产', '查看生成任务和工作台中已上传的文件。')}
+    <div class="tasks-layout"><div class="panel task-panel"><div class="tabs asset-tabs" aria-label="资产类型">${assetNav()}</div>
+    <div class="toolbar asset-filters"><label class="search">${icon('search',17)}<input id="asset-search" type="search" maxlength="200" aria-label="搜索文件名" placeholder="搜索文件名"></label>
+    <select id="asset-type" aria-label="文件类型"><option value="">全部类型</option>${Object.entries(fileTypes).map(([value,label]) => `<option value="${value}">${label}</option>`).join('')}</select>
+    <select id="asset-source" aria-label="上传来源"><option value="">全部来源</option>${Object.entries(fileSources).map(([value,label]) => `<option value="${value}">${label}</option>`).join('')}</select></div>
+    <div id="asset-file-table" class="record-scroll" tabindex="0" role="region" aria-label="上传文件列表"></div></div></div></section>`;
+  resizeListPanels();
+  void loadAssetFiles(true);
+}
+
+function fileAddress(id, preview = false) {
+  return `${appPath}api/files/${encodeURIComponent(id)}${preview ? '/preview' : ''}`;
+}
+
+function fileSize(bytes) {
+  return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+async function loadAssetFiles(reset = false) {
+  const table = main.querySelector('#asset-file-table');
+  if (!table) return;
+  if (reset) {
+    filePage = { items: [], offset: 0, query: new URLSearchParams({ q: main.querySelector('#asset-search').value,
+      type: main.querySelector('#asset-type').value, source: main.querySelector('#asset-source').value }), busy: false };
+    table.scrollTop = 0;
+  }
+  const page = filePage;
+  if (!page || page.busy || page.offset === null) return;
+  page.busy = true;
+  page.query.set('offset', page.offset);
+  if (reset) table.innerHTML = '<p class="field-note" role="status">正在读取上传文件…</p>';
+  try {
+    const result = await request(`assets/files?${page.query}`);
+    if (filePage !== page || !table.isConnected) return;
+    page.items.push(...result.items);
+    page.offset = result.nextOffset;
+    table.innerHTML = page.items.length ? `<table><thead><tr><th>文件</th><th>类型</th><th>上传来源</th><th>上传时间</th><th>大小</th><th>操作</th></tr></thead>
+      <tbody>${page.items.map(file => `<tr><td><div class="task-work"><span class="asset-file-icon">${file.type === 'image' ? thumbnail(fileAddress(file.id, true)) : icon(file.type === 'document' ? 'file' : file.type)}</span><span><strong title="${esc(file.name)}">${esc(file.name)}</strong><small class="asset-mobile-meta">${fileSources[file.source] ?? fileSources.legacy} · ${fileSize(file.size)}</small></span></div></td>
+      <td>${fileTypes[file.type]}</td><td>${fileSources[file.source] ?? fileSources.legacy}</td><td>${file.created ? dateFormat(file.created) : '—'}</td><td>${fileSize(file.size)}</td>
+      <td><button type="button" class="text-button" data-action="asset-file" data-id="${esc(file.id)}">查看详情</button></td></tr>`).join('')}</tbody></table>
+      <div class="list-progress"><span role="status">已显示 ${page.items.length} 条</span>${page.offset !== null ? '<button type="button" class="text-button" data-action="asset-more">加载更多</button>' : ''}</div>`
+      : empty('没有匹配的上传文件', '可以调整筛选条件，或从对话、项目管理和内容制作上传素材。', 'file');
+  } catch (error) {
+    if (filePage === page && table.isConnected) {
+      const notice = document.createElement('div');
+      notice.className = 'list-progress';
+      notice.innerHTML = `<span role="alert">${esc(error.message)}</span><button type="button" class="text-button" data-action="asset-more">重试</button>`;
+      table.querySelector('.list-progress')?.remove();
+      if (!page.items.length) table.replaceChildren();
+      table.append(notice);
+    }
+  } finally { page.busy = false; }
+}
+
+function showUploadedFile(file) {
+  const type = file.type ?? (videoAttachment(file) ? 'video' : 'document');
+  const url = esc(fileAddress(file.id, true));
+  const media = type === 'image' ? `<img class="image-full-preview" src="${url}" alt="${esc(file.name)}">`
+    : type === 'video' ? `<video src="${url}" controls playsinline preload="metadata"></video>`
+    : type === 'audio' ? `<audio src="${url}" controls preload="metadata"></audio>` : '<p class="field-note">下载文件后可查看文档内容。</p>';
+  const routes = { conversation: 'agent', project: 'projects', creation: 'creation', campaign: 'campaigns', automation: 'automation',
+    tasks: 'tasks', videos: 'assets/generation', images: 'assets/image' };
+  const labels = { conversation: '历史对话', project: '项目', creation: '素材成片批次', campaign: '推广计划', automation: '任务执行',
+    tasks: '发布任务', videos: '视频生成任务', images: '图片生成任务' };
+  const links = (file.relations ?? []).map(item => {
+    const id = encodeURIComponent(item.id);
+    const path = item.kind === 'creation' ? `${routes.creation}/${encodeURIComponent(item.projectId)}/${id}`
+      : item.kind === 'automation' ? `${routes.automation}/${encodeURIComponent(item.ruleId)}/${id}` : `${routes[item.kind]}/${id}`;
+    return `<li><a class="text-button" href="#${path}">${labels[item.kind]} · ${esc(item.title || '查看记录')}</a></li>`;
+  });
+  fileDialog.innerHTML = `<div class="detail-title"><h2 id="file-dialog-title">${esc(file.name)}</h2><form method="dialog"><button class="icon-button" aria-label="关闭文件详情" autofocus>${icon('close')}</button></form></div>
+    <p class="field-note">${[fileTypes[type], file.size ? fileSize(file.size) : '', file.source ? fileSources[file.source] : '', file.created ? dateFormat(file.created) : ''].filter(Boolean).join(' · ')}</p>
+    ${file.available === false ? '<p class="form-error">找不到原始文件。</p>' : `<div class="media-preview">${media}<p class="form-error" data-media-error hidden>浏览器未能预览此文件，请下载后查看。</p></div><a class="button" href="${esc(fileAddress(file.id))}" download>下载文件</a>`}
+    ${file.relations ? `<section class="asset-relations"><h3>关联记录</h3>${links.length ? `<ul>${links.join('')}</ul>` : '<p class="field-note">当前模式暂无关联记录。</p>'}</section>` : ''}`;
+  if (!fileDialog.open) fileDialog.showModal();
+}
 
 function taskRecords() {
-  if (state.taskTab === 'image') return state.images;
-  if (state.taskTab === 'generation') return state.generations;
+  if (currentRecordTab() === 'image') return state.images;
+  if (currentRecordTab() === 'generation') return state.generations;
   return state.publications.filter(item => (state.taskTab === 'all' || item.status === state.taskTab || state.taskTab === 'publishing' && ['queued', 'queued_upstream', 'submitting'].includes(item.status)) &&
     (!state.taskAccount || item.accountId === state.taskAccount) && item.title.toLowerCase().includes(state.taskSearch.trim().toLowerCase()));
 }
 
 function renderTasks() {
+  const assets = state.page === 'assets';
   const tabScroll = document.querySelector('.task-panel > .tabs')?.scrollLeft || 0;
   state.taskRows = listBatchSize;
   const selectedIndex = taskRecords().findIndex(item => item.id === state.taskId);
   if (selectedIndex >= listBatchSize) state.taskRows = Math.ceil((selectedIndex + 1) / listBatchSize) * listBatchSize;
   main.innerHTML = `<section class="page tasks-page">
-    ${heading('发布任务', '查看预约时间和发布结果。')}
-    <div class="tasks-layout"><div class="panel task-panel"><div class="tabs" aria-label="筛选任务">${Object.entries(tabs).map(([key, label]) => `<button data-action="task-tab" data-tab="${key}" aria-pressed="${key === state.taskTab}">${label}</button>`).join('')}</div>
-    <div class="toolbar"${['generation', 'image'].includes(state.taskTab) ? ' hidden' : ''}><label class="search">${icon('search', 17)}<input id="task-search" aria-label="搜索作品标题" placeholder="搜索作品标题" value="${esc(state.taskSearch)}"></label>
+    ${assets ? heading('我的资产', '查看生成任务和工作台中已上传的文件。') : heading('发布任务', '查看预约时间和发布结果。')}
+    <div class="tasks-layout"><div class="panel task-panel"><div class="tabs${assets ? ' asset-tabs' : ''}" aria-label="${assets ? '资产类型' : '筛选任务'}">${assets ? assetNav() : Object.entries(tabs).map(([key, label]) => `<button data-action="task-tab" data-tab="${key}" aria-pressed="${key === state.taskTab}">${label}</button>`).join('')}</div>
+    <div class="toolbar"${assets ? ' hidden' : ''}><label class="search">${icon('search', 17)}<input id="task-search" aria-label="搜索作品标题" placeholder="搜索作品标题" value="${esc(state.taskSearch)}"></label>
     <select id="task-account" aria-label="筛选目标账号"><option value="">全部账号</option>${state.accounts.map(item => `<option value="${item.id}"${selected(item.id, state.taskAccount)}>${esc(item.name)}</option>`).join('')}</select></div><div id="task-table" class="record-scroll" tabindex="0" role="region" aria-label="任务列表"></div></div><aside id="task-detail" class="panel task-detail" tabindex="0" aria-label="任务详情" hidden></aside></div>
   </section>`;
   document.querySelector('.task-panel > .tabs').scrollLeft = tabScroll;
@@ -1263,14 +1393,14 @@ function renderTasks() {
 function renderTaskTable(content, count, total, reset) {
   const table = document.querySelector('#task-table');
   const scrollTop = reset ? 0 : table.scrollTop;
-  table.setAttribute('aria-label', state.taskTab === 'image' ? '图片生成任务列表' : state.taskTab === 'generation' ? '视频生成任务列表' : '发布任务列表');
+  table.setAttribute('aria-label', currentRecordTab() === 'image' ? '图片生成任务列表' : currentRecordTab() === 'generation' ? '视频生成任务列表' : '发布任务列表');
   table.innerHTML = content + (total ? batchFooter(count, total, 'tasks') : '');
   table.scrollTop = scrollTop;
   fillListPanel('task-table', 'tasks');
 }
 
 function loadTaskBatch() {
-  if (state.page !== 'tasks' || state.taskRows >= taskRecords().length) return;
+  if (!['tasks','assets'].includes(state.page) || state.page === 'assets' && state.assetTab === 'files' || state.taskRows >= taskRecords().length) return;
   state.taskRows += listBatchSize;
   updateTasks();
 }
@@ -1281,19 +1411,19 @@ function updateTasks({ reset = false } = {}) {
   if (reset) { state.taskRows = listBatchSize; state.taskId = ''; }
   const rows = taskRecords();
   const visible = rows.slice(0, state.taskRows);
-  if (state.taskTab === 'image') {
+  if (currentRecordTab() === 'image') {
     detail.hidden = true;
     renderTaskTable(rows.length ? `<table><thead><tr><th>图片任务</th><th>生成模型</th><th>张数</th><th>创建时间</th><th>状态</th><th>操作</th></tr></thead><tbody>${visible.map(task => `<tr><td><div class="task-work">${thumbnail(task.results.find(item => item.url)?.url)}<strong>${esc(task.parameters.prompt.slice(0, 70))}</strong></div></td><td>${esc(imageModelName(task))}</td><td>${task.parameters.n}</td><td>${dateFormat(task.created)}</td><td>${imageBadge(task)}${generationError(task.error || task.results.find(item => item.error)?.error, true)}</td><td><button class="text-button" data-action="open-image-result" data-id="${esc(task.id)}">查看图片</button></td></tr>`).join('')}</tbody></table>` : empty('还没有图片生成任务', '在 BIAI Agent 描述你想生成的图片。', 'image'), visible.length, rows.length, reset);
     return;
   }
-  if (state.taskTab === 'generation') {
+  if (currentRecordTab() === 'generation') {
     detail.hidden = true;
     renderTaskTable(rows.length ? `<table><thead><tr><th>视频任务</th><th>生成模型</th><th>时长</th><th>创建时间</th><th>状态</th><th>操作</th></tr></thead><tbody>${visible.map(video => `<tr><td><div class="task-work">${thumbnail(video.coverUrl)}<strong>${esc(video.parameters.prompt.slice(0, 70))}</strong></div></td><td>${esc(modelName(video))}</td><td>${durationLabel(video.parameters.duration)}</td><td>${dateFormat(video.created)}</td><td>${generationBadge(video)}${generationError(video.error, true)}</td><td><button class="text-button" data-action="preview-video" data-id="${esc(video.id)}">查看视频</button></td></tr>`).join('')}</tbody></table>` : empty('还没有视频生成任务', '在 BIAI Agent 发起视频生成。', 'video'), visible.length, rows.length, reset);
     return;
   }
   renderTaskTable(rows.length ? `<table><thead><tr><th>作品</th><th>目标账号</th><th>预约时间</th><th>状态</th><th>操作</th></tr></thead><tbody>${visible.map(item => {
     const account = taskAccount(item);
-    return `<tr${state.taskId === item.id ? ' class="selected-row"' : ''}><td><div class="task-work">${thumbnail(item.coverUrl || findVideo(item.generationId)?.coverUrl)}<strong>${esc(item.title)}</strong></div></td><td>${platformIcon(account?.platform)} ${esc(account?.name ?? item.accountId)}</td><td>${item.planned ? `${dateFormat(item.planned, item.zone)}<small>${zoneLabels[item.zone] || esc(item.zone)}</small>` : '立即'}</td><td>${publicationBadge(item.status)}</td><td><button class="text-button" data-action="task" data-id="${item.id}">详情</button></td></tr>`;
+    return `<tr${state.taskId === item.id ? ' class="selected-row"' : ''}><td><div class="task-work">${thumbnail(item.coverUrl || findVideo(item.generationId)?.coverUrl)}<strong>${esc(item.title)}</strong></div></td><td>${platformIcon(account?.platform)} ${esc(account?.name ?? item.accountId)}</td><td>${item.planned ? `${dateFormat(item.planned, item.zone)}<small>${zoneLabels[item.zone] || esc(item.zone)}</small>` : '立即'}</td><td>${publicationBadge(item.status)}</td><td><button class="text-button" data-action="task" data-id="${item.id}">详情</button>${item.canRepublish ? retryPublicationButton(item, 'text-button') : ''}</td></tr>`;
   }).join('')}</tbody></table>` : empty('没有符合条件的发布任务', '确认发布后，可以在这里查看进度。', 'tasks'), visible.length, rows.length, reset);
   const active = rows.find(item => item.id === state.taskId);
   const detailScroll = !detail.hidden && detail.dataset.taskId === active?.id ? detail.scrollTop : 0;
@@ -1306,7 +1436,7 @@ function renderTaskDetail(item) {
   const video = findVideo(item.generationId);
   const events = [
     ['创建发布任务', item.created],
-    [item.planned ? '预约时间' : '等等待发布', item.planned],
+    [item.planned ? '预约时间' : '等待发布', item.planned],
     ...(item.submitted ? [[item.mode === 'live' ? '已发送给 Smart BIAI' : '模拟发布已开始', item.submitted]] : []),
     ...(['completed', 'missed', 'expired', 'canceled', 'failed', 'rejected','superseded'].includes(item.status) ? [[pubStatuses[item.status][0], item.updated]] : [])
   ];
@@ -1316,10 +1446,81 @@ function renderTaskDetail(item) {
     ${item.error ? `<p class="form-error">${esc(item.error)}</p>` : ''}
     ${item.reviewNote?`<p class="field-note">审核意见 · ${esc(item.reviewNote)}</p>`:''}
     <h3 class="timeline-title">进度记录</h3><ol class="timeline">${events.map(([label, time]) => `<li><strong>${label}</strong><small>${time ? dateFormat(time, item.zone) : '待处理'}</small></li>`).join('')}</ol>
-    <div class="detail-actions">${item.recording ? `<a class="text-button" href="${esc(recordingMediaUrl(item.recording, 'video'))}" target="_blank" rel="noreferrer">查看已确认的成片 ↗</a>` : video?.url ? `<a class="text-button" href="${esc(video.url)}" target="_blank" rel="noreferrer">打开源视频 ↗</a>` : ''}
+    <div class="detail-actions">${item.attachment ? `<button type="button" class="text-button" data-action="preview-upload" data-id="${esc(item.attachment.id)}">查看上传原片</button>` : item.recording ? `<a class="text-button" href="${esc(recordingMediaUrl(item.recording, 'video'))}" target="_blank" rel="noreferrer">查看已确认的成片 ↗</a>` : video?.url ? `<a class="text-button" href="${esc(video.url)}" target="_blank" rel="noreferrer">打开源视频 ↗</a>` : ''}
+    ${item.canRepublish ? retryPublicationButton(item, 'button primary') : ''}
+    ${item.retryId && state.publications.some(task => task.id === item.retryId) ? `<a class="text-button" href="#tasks/${encodeURIComponent(item.retryId)}">查看重新发布任务</a>` : ''}
+    ${item.retryOf ? `<a class="text-button" href="#tasks/${encodeURIComponent(item.retryOf)}">查看原失败任务</a>` : ''}
     ${item.status === 'awaiting_review' && item.automationRunId ? `<button type="button" class="button primary" data-automation-action="review" data-id="${esc(item.automationRunId)}">审核排期</button>` : ''}
     ${['scheduled', 'awaiting_review'].includes(item.status) ? `<button class="button danger" data-action="cancel" data-id="${esc(item.id)}">取消排期</button>` : ''}</div>`;
 }
+
+function retryPublicationButton(item, classes) {
+  return `<button type="button" class="${classes}" data-action="retry-publication" data-id="${esc(item.id)}">重新发布</button>`;
+}
+
+function openPublicationRetry(item) {
+  if (!item?.canRepublish) return;
+  const account = taskAccount(item);
+  const zone = item.zone || defaultZone();
+  const zones = (Object.hasOwn(zoneLabels, zone) ? '' : `<option value="${esc(zone)}" selected>${esc(zone)}</option>`) + zoneOptions(zone);
+  publicationRetryDialog.innerHTML = `<div class="detail-title"><h2 id="publication-retry-title">重新发布</h2><form method="dialog"><button class="icon-button" aria-label="关闭重新发布">${icon('close')}</button></form></div>
+    <p class="field-note">沿用原任务的目标账号、视频和文案，确认后创建新的发布任务。</p>
+    <dl class="details"><div><dt>作品</dt><dd>${esc(item.title)}</dd></div><div><dt>目标账号</dt><dd>${esc(account?.platform)} ${esc(account?.name ?? item.accountId)}</dd></div></dl>
+    <form data-publication-retry="${esc(item.id)}">
+      <fieldset class="mode" aria-label="发布方式"><label><input type="radio" name="mode" value="now" checked autofocus> 立即发布</label><label><input type="radio" name="mode" value="scheduled"> 指定时间发布</label></fieldset>
+      <div class="fields schedule-fields" data-retry-schedule hidden><label>发布时间<input type="datetime-local" name="planned" min="${dateInput(Date.now() + 60_000, zone)}"></label><label>时区<select name="zone">${zones}</select></label></div>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="card-actions"><button type="submit" class="button primary">确认重新发布</button></div>
+    </form>`;
+  publicationRetryDialog.showModal();
+}
+
+publicationRetryDialog.addEventListener('change', event => {
+  const form = event.target.form;
+  if (!form?.dataset.publicationRetry) return;
+  if (event.target.name === 'zone') form.elements.planned.min = dateInput(Date.now() + 60_000, form.elements.zone.value);
+  if (event.target.name !== 'mode') return;
+  const scheduled = form.elements.mode.value === 'scheduled';
+  form.querySelector('[data-retry-schedule]').hidden = !scheduled;
+  form.elements.planned.required = scheduled;
+  form.querySelector('button[type="submit"]').textContent = scheduled ? '确认重新排期' : '确认重新发布';
+});
+
+publicationRetryDialog.addEventListener('submit', async event => {
+  const form = event.target;
+  const id = form.dataset.publicationRetry;
+  if (!id) {
+    if (publicationRetryDialog.dataset.pending) event.preventDefault();
+    return;
+  }
+  event.preventDefault();
+  if (publicationRetryDialog.dataset.pending || !form.reportValidity()) return;
+  const zone = form.elements.zone.value;
+  const button = form.querySelector('button[type="submit"]');
+  publicationRetryDialog.dataset.pending = 'true';
+  state.formBusy++;
+  button.disabled = true;
+  setFormError(form);
+  try {
+    const planned = form.elements.mode.value === 'scheduled' ? toTimestamp(form.elements.planned.value, zone) : null;
+    if (planned !== null && planned <= Date.now()) throw Error('请选择晚于现在的发布时间。');
+    const task = await request(`publications/${encodeURIComponent(id)}/retry`, { planned, zone });
+    const previous = state.publications.find(item => item.id === id);
+    if (previous) Object.assign(previous, { canRetry: false, canRepublish: false, retryId: task.id });
+    upsert(state.publications, task);
+    publicationRetryDialog.close();
+    location.hash = '#tasks/' + encodeURIComponent(task.id);
+    notify(planned === null ? '已重新安排立即发布。' : '已重新安排定时发布。');
+  } catch (error) { setFormError(form, error.message); }
+  finally {
+    delete publicationRetryDialog.dataset.pending;
+    state.formBusy--;
+    button.disabled = false;
+  }
+});
+publicationRetryDialog.addEventListener('cancel', event => {
+  if (publicationRetryDialog.dataset.pending) event.preventDefault();
+});
 
 function settingsCard(name, symbol, title, detail, fields, extra = '') {
   const config = state.settings[name] || {};
@@ -1532,8 +1733,11 @@ async function sendMessage(message, { mediaType, referenceFiles, understood, cho
       if (matching.length) chat.push({ type: 'tasks', ids: matching.map(task => task.id) });
       else textEntry('还没有匹配的发布任务。');
     } else if (intent.publish) {
-      if (state.generations.length) textEntry('选一个已生成的视频，我会准备发布草稿。', { videos: true, intent });
-      else textEntry('先生成一个视频，再准备发布。可以输入「生成一支 6 秒的竖屏产品视频」。');
+      const videos = files.filter(videoAttachment);
+      if (videos.length === 1) draftAttachmentPublication(videos[0], intent);
+      else if (videos.length) textEntry('当前有多个视频附件，请在要发布的附件旁点击「准备发布」。');
+      else if (state.generations.length) textEntry('选一个已生成的视频，我会准备发布草稿。', { videos: true, intent });
+      else textEntry('先添加视频附件，或生成一条视频，再准备发布。');
     } else if (!intent.query && !intent.generateImage) {
       textEntry(intent.message || '试试「查询 TikTok 账号」、「生成一张产品海报」、「生成一支竖屏产品视频」或「把视频发到品牌主号」。');
     }
@@ -1567,6 +1771,28 @@ function draftPublication(id, intent) {
     zone, planned: intent.planned ?? ''
   });
   state.chat.push({ type: 'publication', id: key });
+  saveChat();
+  renderChat();
+}
+
+function draftAttachmentPublication(file, intent = {}) {
+  if (!videoAttachment(file)) return;
+  const prior = [...state.drafts.values()].find(draft => draft.attachment?.id === file.id);
+  if (prior) {
+    main.querySelector(`[data-form="publication"][data-id="${prior.id}"]`)?.scrollIntoView?.({ block: 'nearest' });
+    return;
+  }
+  const pending = state.attachments.findIndex(item => item.id === file.id);
+  if (pending >= 0) {
+    state.attachments.splice(pending, 1);
+    state.chat.push({ type: 'user', text: '准备发布上传的视频', files: [file] });
+    renderAttached();
+  }
+  const id = crypto.randomUUID();
+  state.drafts.set(id, { id, attachment: file, accountId: intent.targetId ?? '', title: intent.title ?? file.name.replace(/\.[^.]+$/, '').slice(0, 100),
+    description: intent.description ?? '', ai: false, mode: intent.requiresSchedule ? 'scheduled' : 'now',
+    zone: intent.zone ?? defaultZone(), planned: intent.planned ?? '' });
+  state.chat.push({ type: 'publication', id });
   saveChat();
   renderChat();
 }
@@ -1674,9 +1900,12 @@ async function submitForm(form, clearSecret = false) {
   const values = Object.fromEntries(new FormData(form));
   const kind = form.dataset.form;
   const draft = state.drafts.get(form.dataset.id);
+  const uploadingPublication = kind === 'publication' && draft?.attachment && state.mode === 'live';
+  const confirmLabel = uploadingPublication ? button.textContent : '';
   const parameters = kind === 'generation' ? generationFormData(form) : kind === 'image-generation' ? imageFormData(form) : null;
   setFormError(form);
   button.disabled = true;
+  if (uploadingPublication) button.textContent = '正在上传视频并创建任务…';
   controls.forEach(control => { control.disabled = true; });
   try {
     if (kind === 'image-generation') {
@@ -1711,7 +1940,7 @@ async function submitForm(form, clearSecret = false) {
     } else if (kind === 'publication') {
       const zone = values.zone;
       const planned = values.mode === 'scheduled' ? toTimestamp(values.planned, zone) : null;
-      const task = await request('publications', { ...values, id: draft.id, generationId: draft.generationId, recording: draft.recording, zone, planned, ai: Boolean(values.ai) });
+      const task = await request('publications', { ...values, id: draft.id, generationId: draft.generationId, recording: draft.recording, videoFileId: draft.attachment?.id, zone, planned, ai: Boolean(values.ai) });
       upsert(state.publications, task);
       const index = state.chat.findIndex(entry => entry.id === draft.id && entry.type === 'publication');
       if (index >= 0) state.chat[index] = { id: task.id, type: 'confirmed' };
@@ -1752,6 +1981,7 @@ async function submitForm(form, clearSecret = false) {
     state.formBusy -= 1;
     delete form.dataset.pending;
     button.disabled = false;
+    if (uploadingPublication) button.textContent = confirmLabel;
     controls.forEach(control => { control.disabled = false; });
   }
 }
@@ -1789,7 +2019,7 @@ main.addEventListener('keydown', event => {
 });
 
 function handleMediaError(event) {
-  if (event.target instanceof HTMLVideoElement) {
+  if (event.target instanceof HTMLVideoElement || event.target.closest?.('.asset-file-dialog .media-preview') && event.target.matches('img, audio')) {
     const hint = event.target.parentElement.querySelector('[data-media-error]');
     if (hint) hint.hidden = false;
   } else if (event.target instanceof HTMLImageElement && event.target.closest('.thumbnail, .attachment-thumb, .account-avatar')) {
@@ -1798,6 +2028,16 @@ function handleMediaError(event) {
 }
 main.addEventListener('error', handleMediaError, true);
 videoDialog.addEventListener('error', handleMediaError, true);
+fileDialog.addEventListener('error', handleMediaError, true);
+fileDialog.addEventListener('close', () => { fileDialog.innerHTML = ''; });
+fileDialog.addEventListener('click', event => {
+  const link = event.target.closest('a[href^="#"]');
+  if (!link) return;
+  event.preventDefault();
+  fileDialog.close();
+  if (location.hash === link.hash) navigate();
+  else location.hash = link.hash;
+});
 accountDataDialog?.addEventListener('error', handleMediaError, true);
 accountDataDialog?.addEventListener('close', () => { accountDataDialog.innerHTML = ''; });
 accountDataDialog?.addEventListener('click', async event => {
@@ -1857,6 +2097,7 @@ main.addEventListener('input', event => {
   const { target } = event;
   if (target.id === 'account-search') { state.accountSearch = target.value; updateAccounts({ reset: true }); }
   if (target.id === 'task-search') { state.taskSearch = target.value; updateTasks({ reset: true }); }
+  if (target.id === 'asset-search') void loadAssetFiles(true);
   if (target.form?.dataset.id && target.tagName !== 'SELECT' && !['checkbox', 'radio'].includes(target.type)) changeDraft(target.form, target);
 });
 
@@ -1870,6 +2111,7 @@ main.addEventListener('change', event => {
   if (target.id === 'attachment-files') void uploadAttachments(target);
   if (target.id === 'conversation-history' && target.value) void changeConversation(target.value);
   if (target.id === 'task-account') { state.taskAccount = target.value; updateTasks({ reset: true }); }
+  if (['asset-type', 'asset-source'].includes(target.id)) void loadAssetFiles(true);
   if (target.form?.dataset.id) changeDraft(target.form, target);
   if (target.name === 'provider') {
     if (target.form.dataset.name === 'storage') {
@@ -1885,6 +2127,7 @@ main.addEventListener('change', event => {
 main.addEventListener('scroll', event => {
   const target = event.target;
   if (target.id === 'task-table' && target.clientHeight > 0 && target.scrollHeight - target.clientHeight - target.scrollTop <= 24) loadTaskBatch();
+  if (target.id === 'asset-file-table' && target.clientHeight > 0 && target.scrollHeight - target.clientHeight - target.scrollTop <= 24) void loadAssetFiles();
   const list = target.id === 'account-table' ? 'accounts' : target.id === 'account-works' ? 'works' : '';
   if (list && target.clientHeight > 0 && target.scrollHeight - target.clientHeight - target.scrollTop <= 24) loadAccountBatch(list);
 }, true);
@@ -1932,6 +2175,23 @@ main.addEventListener('click', async event => {
       break;
     case 'work-data': showWorkData(state.accountWorkPage?.list.find(item => workKey(item) === id)); break;
     case 'load-task-list': loadTaskBatch(); break;
+    case 'asset-more': void loadAssetFiles(); break;
+    case 'asset-file': {
+      const mode = state.mode;
+      control.disabled = true;
+      try {
+        const file = await request(`assets/files/${encodeURIComponent(id)}`);
+        if (control.isConnected && state.mode === mode) showUploadedFile(file);
+      } catch (error) { notify(error.message); }
+      finally { control.disabled = false; }
+      break;
+    }
+    case 'preview-upload': {
+      const file = [...state.drafts.values()].find(item => item.attachment?.id === id)?.attachment ??
+        state.publications.find(item => item.attachment?.id === id)?.attachment;
+      if (file) showUploadedFile(file);
+      break;
+    }
     case 'prompt': {
       const field = main.querySelector('#composer textarea');
       if (field) {
@@ -1953,6 +2213,12 @@ main.addEventListener('click', async event => {
     case 'new-chat': void changeConversation(); break;
     case 'upload': if (!state.uploadBusy) document.querySelector('#attachment-files').click(); break;
     case 'remove-file': state.attachments.splice(Number(control.dataset.index), 1); renderAttached(); break;
+    case 'draft-attachment': {
+      if (state.intentBusy || state.formBusy || state.uploadBusy) break;
+      const file = state.attachments.find(item => item.id === id) ?? state.chat.flatMap(entry => entry.files ?? []).find(item => item.id === id);
+      draftAttachmentPublication(file);
+      break;
+    }
     case 'without-files': {
       const draft = state.drafts.get(control.form.dataset.id);
       draft.files = [];
@@ -2023,15 +2289,16 @@ main.addEventListener('click', async event => {
         control.disabled = true;
         setFormError(form);
         try {
-          const suggestion = await request('copywriting', { generationId: draft.generationId });
+          const suggestion = await request('copywriting', { generationId: draft.generationId, videoFileId: draft.attachment?.id });
           if (!form.isConnected) break;
           if (suggestion.title) form.elements.title.value = suggestion.title;
           if (suggestion.description && !form.elements.description.value) form.elements.description.value = suggestion.description;
         } catch (error) { setFormError(form, error.message); }
         finally { control.disabled = false; }
       } else {
-        const subject = video.parameters.prompt.match(/陶瓷马克杯|[「“]([^」”]+)[」”]/)?.[0]?.replace(/[「“」”]/g, '');
-        form.elements.title.value = subject ? `新品上架｜${subject}使用场景` : `新品上架｜${video.parameters.prompt.replace(/^生成|^制作/, '').trim().slice(0, 32)}`;
+        const prompt = video?.parameters.prompt ?? draft.attachment?.name.replace(/\.[^.]+$/, '') ?? '';
+        const subject = prompt.match(/陶瓷马克杯|[「“]([^」”]+)[」”]/)?.[0]?.replace(/[「“」”]/g, '');
+        form.elements.title.value = draft.attachment ? prompt.slice(0, 100) : subject ? `新品上架｜${subject}使用场景` : `新品上架｜${prompt.replace(/^生成|^制作/, '').trim().slice(0, 32)}`;
         if (findAccount(form.elements.accountId.value)?.platform === 'YouTube' && !form.elements.description.value) {
           form.elements.description.value = `通过这支短片了解${subject || '产品'}，欢迎留言交流。`;
         }
@@ -2052,6 +2319,7 @@ main.addEventListener('click', async event => {
     case 'task-tab': state.taskTab = control.dataset.tab; state.taskId = ''; renderTasks(); break;
     case 'task': state.taskId = id; updateTasks(); break;
     case 'close-task': state.taskId = ''; updateTasks(); break;
+    case 'retry-publication': openPublicationRetry(state.publications.find(item => item.id === id)); break;
     case 'cancel':
       if (!window.confirm('取消这条发布排期？')) break;
       control.disabled = true;
@@ -2105,7 +2373,8 @@ async function sync({ poll = false } = {}) {
     const preview = videoChanges.find(video => video.id === videoDialog.dataset.videoId);
     if (preview) renderVideoDialog(preview);
   }
-  if (state.page === 'tasks' && (tasksChanged || videoChanges.length || imageChanges.length)) updateTasks();
+  const activeAssetChanged = state.assetTab === 'generation' ? videoChanges.length : state.assetTab === 'image' && imageChanges.length;
+  if ((state.page === 'tasks' && tasksChanged) || (state.page === 'assets' && activeAssetChanged)) updateTasks();
   if (state.page === 'accounts' && tasksChanged) void loadAccountWorks({ quiet: true });
   if (state.page === 'agent' && !state.chat.length && nextVideos) renderAgentHome(main.querySelector('.agent-page'));
   if (state.page === 'agent' && state.chat.length && videoChanges.length) {
@@ -2128,6 +2397,8 @@ async function loadMode() {
   contentControls.close();
   if (imageDialog.open) imageDialog.close();
   if (videoDialog.open) videoDialog.close();
+  if (fileDialog.open) fileDialog.close();
+  if (publicationRetryDialog.open) publicationRetryDialog.close();
   if (accountDataDialog?.open) accountDataDialog.close();
   modeSelect.disabled = true;
   modeSelect.value = state.mode;

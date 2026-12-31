@@ -1355,7 +1355,7 @@ export function createContentControls({document,main,context,request,notify,esca
         const current=intakeForm,failures=[];
         try{
           for(const item of items){
-            try{current.pictures.push(await upload(item));}
+            try{current.pictures.push(await upload(item,'media','project-reference',current.project.id));}
             catch(failure){failures.push(item.name+'：'+failure.message);}
           }
           if(current!==intakeForm||!form.isConnected)return;
@@ -1375,7 +1375,7 @@ export function createContentControls({document,main,context,request,notify,esca
           for(const [index,item] of items.entries()){
             status.textContent=`正在上传 ${index+1} / ${items.length}`;
             try{
-              const file=await upload(item,'document');
+              const file=await upload(item,'document','project-document',data.project.id);
               data.documents.push({kind:'document',fileId:file.id,name:file.name,size:file.size??item.size});
             }catch(failure){failures.push(item.name+'：'+failure.message);}
             if(data===intakeForm&&form.isConnected)paintIntakeDocuments();
@@ -1395,7 +1395,7 @@ export function createContentControls({document,main,context,request,notify,esca
         if(file.size>10*1024*1024){error('封面最多 10 MB。');return;}
         setBusy(true);
         try{
-          const result=await upload(file);
+          const result=await upload(file,'media','campaign-cover',dialogData.original?.id);
           form.elements['cover-id-'+id].value=result.id;form.elements['cover-'+id].value='custom';
           form.querySelector('[data-cover-label="'+id+'"]').textContent=result.name;
           invalidatePreview(form);
@@ -1423,7 +1423,8 @@ export function createContentControls({document,main,context,request,notify,esca
     field.value='';
     if(target.length+incoming.length>9){error('每类素材最多添加 9 个文件。');return;}
     setBusy(true);
-    try{for(const file of incoming)target.push(await upload(file));}
+    const source=field.name==='recordingUpload'?'project-recording':'project-reference';
+    try{for(const file of incoming)target.push(await upload(file,'media',source,dialogData.original?.id||dialogData.id));}
     catch(failure){error(failure.message);}finally{paintFiles();setBusy(false);}
   });
   dialog.addEventListener('cancel',event=>{if(busy)event.preventDefault();});

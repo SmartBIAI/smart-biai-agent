@@ -817,3 +817,31 @@ body:has(.project-workflow[open]) { overflow:hidden; }
   .recording-workflow .workflow-footer > div { gap:4px; }
   .recording-workflow .workflow-footer > div .button { padding-inline:8px; }
 }
+.asset-tabs a { flex: none; display: inline-flex; align-items: center; padding: 9px 12px; border-radius: 8px; color: var(--muted); white-space: nowrap; }
+.asset-tabs a[aria-current=page], #assets-link[aria-current=page] { color: var(--accent-dark); background: var(--soft); font-weight: 700; }
+#assets-link { padding: 6px 8px; border-radius: 8px; }
+.asset-filters { flex-wrap: wrap; }
+.asset-file-icon { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 8px; background: var(--soft); color: var(--accent-dark); }
+.asset-file-icon .thumbnail { width: 40px; height: 40px; }
+.asset-file-dialog h2 { min-width: 0; overflow-wrap: anywhere; }
+.asset-file-dialog .media-preview { margin: 14px 0; }
+.asset-file-dialog audio { width: 100%; }
+.asset-relations { margin-top: 16px; }
+.asset-relations ul { display: grid; gap: 6px; margin: 8px 0 0; padding-left: 18px; overflow-wrap: anywhere; }
+.asset-mobile-meta { display: none; }
+@media (max-width: 620px) {
+  .asset-filters .search { flex-basis: 100%; }
+  .asset-filters select { flex: 1; min-width: 0; }
+  #asset-file-table :is(table, tbody) { display: block; }
+  #asset-file-table table { min-width: 0; }
+  #asset-file-table thead, #asset-file-table td:nth-child(n+2):nth-child(-n+5) { display: none; }
+  #asset-file-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-bottom: 1px solid var(--line); }
+  #asset-file-table td { min-width: 0; border: 0; }
+  #asset-file-table .task-work { min-width: 0; }
+  #asset-file-table .task-work > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+  .asset-mobile-meta { display: block; color: var(--muted); margin-top: 3px; }
+}
+.publication-retry-dialog .schedule-fields { margin-top: 12px; }
+.publication-retry-dialog .schedule-fields label { min-width: 0; }
+.publication-retry-dialog .details dd { overflow-wrap: anywhere; }
+.publication-retry-dialog .card-actions { margin-top: 15px; }

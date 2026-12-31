@@ -18,7 +18,7 @@ async function until(check, label) {
   throw new Error(`Timed out: ${label}`);
 }
 
-async function app({ agentReply, initialAccounts, initialPublications, initialGenerations, initialImages, initialConversations, initialProjects = [], agentPlanner, agentEnabled, initialTags, historyWorks = mockAccountWorks, mobile = false, savedMode = 'mock', publicDemo = false } = {}) {
+async function app({ agentReply, initialAccounts, initialPublications, initialGenerations, initialImages, initialConversations, initialProjects = [], agentPlanner, agentEnabled, initialTags, retryPublish, historyWorks = mockAccountWorks, mobile = false, savedMode = 'mock', publicDemo = false } = {}) {
   const { window } = new JSDOM('', { url: 'https://example.com/agent/', runScripts: 'outside-only', pretendToBeVisual: true });
   if (savedMode !== null) window.sessionStorage.setItem('biai:/agent/-mode', savedMode);
   window.matchMedia = () => ({ matches: mobile, addEventListener() {} });
@@ -51,6 +51,7 @@ async function app({ agentReply, initialAccounts, initialPublications, initialGe
       }) :
         path === 'accounts' ? { accounts: initialAccounts || defaultAccounts, limited: false } :
         path === 'projects' ? initialProjects :
+        retryPublish && /^publications\/[^/]+\/retry$/.test(path) ? await retryPublish(path.split('/')[1], body) :
         path === 'account-tags' ? body ? tagStore.save(scope, body) : tagStore.snapshot(scope) :
         path === 'account-tags/assign' ? tagStore.assign(scope, body) : path === 'account-tags/delete' ? tagStore.remove(scope, body) :
         path === 'files' ? { id: 'ff5a283c-aec3-4c8e-828f-4146cde85334', name: body.name, size: body.size } : path === 'agent' && agentReply ? agentReply : await request(path, body);
@@ -615,7 +616,11 @@ test('publication, video and image tabs each append 20 records until the final p
   const ui=await taskPage(); const {document}=ui;
   try {
     for(const [tab,total] of [['all',83],['scheduled',28],['publishing',27],['completed',28],['generation',57],['image',43]]) {
-      document.querySelector(`[data-action="task-tab"][data-tab="${tab}"]`).click();
+      if (!['generation','image'].includes(tab)) document.querySelector(`[data-action="task-tab"][data-tab="${tab}"]`).click();
+      else {
+        ui.window.location.hash = '#assets/' + tab;
+        await until(() => document.querySelector(`.asset-tabs a[href="#assets/${tab}"][aria-current="page"]`), 'asset tab');
+      }
       const container=document.querySelector('#task-table');
       assert.equal(container.querySelectorAll('tbody tr').length,20,tab);
       for(let count=40;count<total+20;count+=20){
@@ -657,15 +662,55 @@ test('task filtering resets batches and live updates preserve list and detail sc
   } finally { await ui.close(); }
 });
 
+test('failed publication offers immediate and scheduled confirmation and links to the new attempt', async () => {
+  const source = { id: 'original', mode: 'mock', accountId: '101', title: '同一个视频', zone: 'UTC', planned: null,
+    created: Date.now(), updated: Date.now(), status: 'failed', canRepublish: true };
+  const publications = [source, { ...source, id: 'uncertain', status: 'unknown', canRepublish: false }];
+  const ui = await app({ initialPublications: publications, retryPublish(id, body) {
+    assert.equal(id, source.id);
+    const next = { ...source, id: 'next', retryOf: id, status: 'scheduled', canRepublish: false, ...body };
+    publications.unshift(next);
+    return next;
+  } });
+  try {
+    const { document, window } = ui;
+    window.location.hash = '#tasks';
+    const retry = await until(() => document.querySelector('[data-action="retry-publication"][data-id="original"]'), 'retry action');
+    assert.ok(!document.querySelector('[data-action="retry-publication"][data-id="uncertain"]'));
+    retry.click();
+    const form = document.querySelector('[data-publication-retry]');
+    assert.equal(form.elements.mode.value, 'now');
+    assert.equal(form.elements.planned.required, false);
+    assert.ok(!ui.requests.some(item => item.path.endsWith('/retry')));
+    const scheduled = form.querySelector('input[value="scheduled"]');
+    scheduled.checked = true;
+    scheduled.dispatchEvent(new window.Event('change', { bubbles: true }));
+    assert.equal(form.elements.planned.required, true);
+    const date = new Date(Date.now() + 86400_000).toISOString().slice(0, 16);
+    form.elements.planned.value = date;
+    ui.submit(form);
+    await until(() => window.location.hash === '#tasks/next', 'new task');
+    const call = ui.requests.find(item => item.path.endsWith('/retry'));
+    assert.equal(call.body.planned, Date.parse(date + 'Z'));
+    assert.equal(call.body.zone, 'UTC');
+    assert.ok(await until(() => document.querySelector('#task-detail a[href="#tasks/original"]'), 'linked original task'));
+  } finally { await ui.close(); }
+});
+
 test('video and image actions remain available after loading later batches', async () => {
   const ui=await taskPage();const {document}=ui;
   try {
-    document.querySelector('[data-tab="generation"]').click();scrollBottom(ui,document.querySelector('#task-table'));
+    assert.ok(!document.querySelector('[data-tab="generation"]'));
+    ui.window.location.hash = '#assets/generation';
+    await until(() => document.querySelector('#task-table[aria-label="视频生成任务列表"]'), 'video assets');
+    scrollBottom(ui,document.querySelector('#task-table'));
     document.querySelector('[data-action="preview-video"][data-id="video-35"]').click();
     assert.equal(document.querySelector('#video-dialog').open,true);
     assert.ok(document.querySelector('#video-dialog video').src.includes('example.com/video.mp4'));
     document.querySelector('#video-dialog').close();
-    document.querySelector('[data-tab="image"]').click();scrollBottom(ui,document.querySelector('#task-table'));
+    ui.window.location.hash = '#assets/image';
+    await until(() => document.querySelector('#task-table[aria-label="图片生成任务列表"]'), 'image assets');
+    scrollBottom(ui,document.querySelector('#task-table'));
     document.querySelector('[data-action="open-image-result"][data-id="image-35"]').click();
     await until(()=>document.querySelector('[data-image-result="image-35"]'),'image result from a later page');
     document.querySelector('[data-action="preview-image"][data-id="image-35"]').click();
@@ -779,9 +824,8 @@ test('generation errors retain full safe text in chat, lists and dialogs with ke
     trigger.click(); assert.equal(tooltip.hidden, false);
     trigger.click(); assert.equal(tooltip.hidden, true);
     assert.ok(document.querySelector('[data-image-result]').textContent.includes('第一张校验失败'));
-    window.location.hash = '#tasks';
-    await until(() => document.querySelector('[data-tab="generation"]'), 'task tabs');
-    document.querySelector('[data-tab="generation"]').click();
+    window.location.hash = '#assets/generation';
+    await until(() => document.querySelector('#task-table[aria-label="视频生成任务列表"]'), 'video assets');
     assert.equal(document.querySelector('#task-table .error-summary').textContent, reason);
     document.querySelector('[data-action="preview-video"]').click();
     const dialogTrigger = document.querySelector('#video-dialog [data-error-detail]');
@@ -789,7 +833,8 @@ test('generation errors retain full safe text in chat, lists and dialogs with ke
     assert.equal(tooltip.closest('dialog')?.id, 'video-dialog');
     assert.equal(tooltip.textContent, reason);
     document.querySelector('#video-dialog').close();
-    document.querySelector('[data-tab="image"]').click();
+    window.location.hash = '#assets/image';
+    await until(() => document.querySelector('#task-table[aria-label="图片生成任务列表"]'), 'image assets');
     assert.equal(document.querySelector('#task-table .error-summary').textContent, reason);
   } finally { await ui.close(); }
 });

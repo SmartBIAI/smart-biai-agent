@@ -52,6 +52,34 @@ test('the Agent prepares recording analysis from an existing attachment without 
   assert.deepEqual(h.quotes, []);
 });
 
+test('Agent prepares a publication from a known video attachment and keeps it on follow-up', async () => {
+  const h = harness();
+  const file = { id: randomUUID(), type: 'video', name: 'product.mp4', size: 1234 };
+  h.conversation.chat[0].files.push(file);
+  h.fileMap.set(file.id, file);
+  h.setSteps([{ calls: [call('prepare_publication', { source: { kind: 'attachment', id: file.id },
+    changes: { accountId: '101', title: '原片发布' } })] }]);
+  const result = await h.run();
+  const [draft] = result.drafts;
+  assert.equal(result.observations[0].result.requiresConfirmation, true);
+  assert.equal(draft.attachment.id, file.id);
+  assert.equal(draft.ai, false);
+  assert.deepEqual(result.updates.publications, []);
+  h.conversation.chat = result.chat;
+  h.conversation.drafts = result.drafts;
+  h.setSteps([{ calls: [call('prepare_publication', { source: { kind: 'draft', id: draft.id }, changes: {
+    title: '改标题后排期', mode: 'scheduled', planned: '2026-11-19T08:00'
+  } })] }]);
+  const revised = await h.run();
+  assert.equal(revised.drafts[0].attachment.id, file.id);
+  assert.equal(revised.drafts[0].planned, '2026-11-19T08:00');
+  assert.deepEqual(revised.updates.publications, []);
+  const unavailable = { id: randomUUID(), type: 'video', name: 'other.mp4' };
+  h.fileMap.set(unavailable.id, unavailable);
+  h.setSteps([{ calls: [call('prepare_publication', { source: { kind: 'attachment', id: unavailable.id } })] }]);
+  assert.equal((await h.run()).observations[0].ok, false);
+});
+
 test('a failed image can branch to another model while retaining prompt, count and original attachment IDs',async()=>{
   const h=harness(),before=structuredClone(h.source);
   h.setSteps([{calls:[call('get_task',{target:{kind:'image',id:h.source.id},refresh:true})]},

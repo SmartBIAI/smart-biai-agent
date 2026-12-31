@@ -385,7 +385,7 @@ export function createRecordingControls({ document, request, upload, escape: esc
         const uploaded = [];
         for (const [index, file] of files.entries()) {
           submit.textContent = `正在上传 ${index + 1}/${files.length}…`;
-          uploaded.push((await upload(file)).id);
+          uploaded.push((await upload(file,'media','creation-recording',current.project.id)).id);
         }
         const ids = primary ? [primary, ...additional, ...uploaded] : [...uploaded.slice(0, 1), ...additional, ...uploaded.slice(1)];
         submission = { key, files, body: { id: crypto.randomUUID(), projectId: current.project.id,

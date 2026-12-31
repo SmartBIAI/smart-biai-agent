@@ -32,6 +32,7 @@ import { doubaoNarration, recordingVoiceStyle } from './doubao-tts.mjs';
 import { analyzeRecording, planRecordingLocally, planDraftsLocally, recordingDraftInstructions } from './recording-analysis.mjs';
 import { validateAccountFilters } from './web/account-properties.js';
 import { avifReference, httpsOrigin, isAvif, mediaTypes, normalizeOssRegion, ossEndpoint, ossReferenceLinks, signedLocalMedia, signedMediaPath, storagePrefix, verifyLocalMedia } from './media-storage.mjs';
+import { createUploadAssets } from './upload-assets.mjs';
 
 const access = webAccess(process.env);
 const appVersion = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
@@ -82,6 +83,7 @@ if (!database.prepare('PRAGMA table_info(uploaded_file)').all().some(column => c
 for (const table of ['uploaded_file','generation','publication']) if (!database.prepare(`PRAGMA table_info(${table})`).all().some(column=>column.name==='workspace_id')) {
   database.exec(`ALTER TABLE ${table} ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default'`);
 }
+const uploadAssets = createUploadAssets(database);
 
 const getGeneration = database.prepare('SELECT * FROM generation WHERE id = ?');
 const getPublication = database.prepare('SELECT * FROM publication WHERE id = ?');
@@ -134,7 +136,7 @@ function socialWorks(mode, id, pageNo, { refresh = false, source = 'all', order 
     if (item.status !== 'completed') return item;
     const recording = item.recording;
     const generation = item.generationId ? getGeneration.get(item.generationId) : null;
-    const videoUrl = recording
+    const videoUrl = item.attachment ? `${access.basePath}/api/files/${item.attachment.id}/preview` : recording
       ? `${access.basePath}/api/recordings/${recording.batchId}/${recording.purpose}/video?mode=${mode}&v=${recording.revision}`
       : generation?.mode === mode ? generationView(generation, mode).url : null;
     return { ...item, videoUrl };
@@ -177,7 +179,7 @@ function advanceJobs(now = Date.now()) {
         database.prepare("UPDATE publication SET status='failed', error=?, updated=? WHERE id=?").run(error.message, now, row.id);
         continue;
       }
-    } else if (row.expires <= now) {
+    } else if (row.expires !== null && row.expires <= now) {
       database.prepare("UPDATE publication SET status = 'expired', updated = ? WHERE id = ? AND status IN ('queued', 'scheduled')").run(now, row.id);
       continue;
     }
@@ -248,7 +250,7 @@ async function uploadFile(request, projectDocument = false) {
     if ((await stat(temporary)).size !== length) fail(400, '文件上传不完整，请重试。');
     if (extension === '.avif') await previewImageType(temporary, name);
     await rename(temporary, path);
-    database.prepare('INSERT INTO uploaded_file (id, name, size, folder) VALUES (?, ?, ?, ?)').run(id, name, length, folder === filesDirectory ? null : folder);
+    uploadAssets.add({ id, name, size: length, folder: folder === filesDirectory ? null : folder, headers: request.headers });
   } catch (error) {
     await Promise.allSettled([unlink(temporary), unlink(path)]);
     throw error;
@@ -349,19 +351,22 @@ function generationView(row, mode) {
 function publicationView(row) {
   if (!row) fail(404, '未找到这项发布任务。');
   const awaitingReview = row.status === 'awaiting_review';
+  const retryId = ['failed', 'missed'].includes(row.status) ? publicationRetryId(row) : null;
   const recording = JSON.parse(row.recording_source ?? 'null');
+  const attachment = row.video_file_id ? database.prepare('SELECT id,name,size FROM uploaded_file WHERE id=?').get(row.video_file_id) : null;
   const localCover = recording?.cover ? `${access.basePath}/api/recordings/${recording.batchId}/${recording.purpose}/cover?mode=${row.mode}&v=${recording.revision}` : null;
   const distribution=JSON.parse(row.distribution_options??'null');
   const video=!recording&&row.mode==='live'&&row.generation_id?getGeneration.get(row.generation_id):null;
-  const defaultCover=recording?localCover:row.mode==='mock'?generationResult(row.generation_id,row.created).coverUrl:
+  const defaultCover=attachment?null:recording?localCover:row.mode==='mock'?generationResult(row.generation_id,row.created).coverUrl:
     video?.mode===row.mode?generationView(video,row.mode).coverUrl:row.cover;
   const coverUrl=distribution?.coverMode==='custom'?access.basePath+'/api/files/'+distribution.coverFileId+'/preview':
     distribution?.coverMode==='none'?null:defaultCover;
   return {
-    id: row.id, generationId: row.generation_id, ...(recording ? { recording } : {}), accountId: row.account, title: row.title,
+    id: row.id, generationId: row.generation_id, ...(recording ? { recording } : {}), ...(attachment ? {attachment} : {}), accountId: row.account, title: row.title,
     description: row.description, coverUrl, ai: Boolean(row.ai), planned: row.planned,reviewNote:row.review_note,
     canRevise:row.status==='scheduled'&&!row.payload&&!row.source_id&&row.submitted===null,
-    canRetry:['failed','missed'].includes(row.status)&&(!row.payload&&!row.source_id&&row.submitted===null||row.status==='failed'&&row.upstream_status==='40'),
+    canRetry: !retryId && (canRepublish(row) || row.status === 'missed' && !row.payload && !row.source_id && row.submitted === null),
+    canRepublish: !retryId && canRepublish(row), retryId, retryOf: row.retry_of ?? null,
     zone: row.zone, status: row.status, created: row.created, submitted: row.submitted, updated: row.updated,
     sourceTaskId: row.source_id, materialId: row.material_id, error: row.error, mode: row.mode,
     account: row.account_snapshot ? JSON.parse(row.account_snapshot) : null,
@@ -369,6 +374,55 @@ function publicationView(row) {
       automationRunId: database.prepare('SELECT id FROM automation_run WHERE publication_id=? AND mode=?').get(row.id, row.mode)?.id
     } : {})
   };
+}
+
+function canRepublish(row) {
+  return row.status === 'failed' && !row.payload && (!row.source_id || row.upstream_status === '40');
+}
+
+function publicationRetryId(row) {
+  return database.prepare('SELECT id FROM publication WHERE retry_of=?').get(row.id)?.id ??
+    database.prepare(`SELECT publication_id FROM automation_run WHERE mode=? AND EXISTS (
+      SELECT 1 FROM json_each(spec,'$.previousPublications') WHERE value=?
+    ) ORDER BY updated DESC LIMIT 1`).get(row.mode, row.id)?.publication_id ?? null;
+}
+
+async function retryPublication(id, mode, body) {
+  const original = getPublication.get(id);
+  if (!original || original.mode !== mode) fail(404, '未找到这项发布任务。');
+  if (!canRepublish(original)) fail(409, '只有明确发布失败的任务可以重新发布。');
+  if (mode === 'live') {
+    const connection = socialConnection();
+    if (!connection || (original.social_workspace ? connection.workspace !== original.social_workspace : connection.scope !== original.scope)) {
+      fail(409, '请切回原任务的社媒应用，再重新发布。');
+    }
+  }
+  const planned = body.planned ?? null;
+  const zone = timezone(body.zone ?? original.zone);
+  const existingRetry = () => {
+    const retryId = publicationRetryId(original);
+    if (!retryId) return null;
+    const retry = getPublication.get(retryId);
+    if (retry?.retry_of === id && retry.planned === planned && retry.zone === zone) return publicationView(retry);
+    fail(409, '这项任务已经有重新发布记录，请刷新发布任务。');
+  };
+  const existing = existingRetry();
+  if (existing) return existing;
+  const recording = JSON.parse(original.recording_source ?? 'null');
+  const distribution = JSON.parse(original.distribution_options ?? 'null');
+  try {
+    return await createPublication({
+      ...distribution, id: randomUUID(), generationId: original.generation_id, videoFileId: original.video_file_id, recording,
+      accountId: original.account, title: original.title, description: original.description, ai: Boolean(original.ai), planned, zone
+    }, mode, { retryFrom: id, campaignSource: Boolean(recording?.campaign),
+      recordingApprovalRequired: Boolean(recording?.approvalRequired), campaignDistribution: Boolean(distribution) });
+  } catch (error) {
+    if (error.status === 409) {
+      const retry = existingRetry();
+      if (retry) return retry;
+    }
+    throw error;
+  }
 }
 
 function recordingReference(value) {
@@ -393,13 +447,15 @@ function checkPublicationRecording(mode, reference) {
   return reference.campaign && !reference.approvalRequired ? recordingJobs.completed(mode, reference) : recordingJobs.approved(mode, reference);
 }
 
-async function createPublication(body, mode, { beforeInsert, awaitingReview = false, campaignSource = false, campaignDistribution=false, recordingApprovalRequired = false } = {}) {
+async function createPublication(body, mode, { beforeInsert, awaitingReview = false, campaignSource = false, campaignDistribution=false, recordingApprovalRequired = false, retryFrom = null } = {}) {
   const id = validId(body.id);
-  if (body.recording && (body.generationId || awaitingReview && !campaignSource)) fail(400, '请选择单个成片来源。');
+  if ([body.recording, body.generationId, body.videoFileId].filter(Boolean).length !== 1 ||
+      awaitingReview && !campaignSource && (body.recording || body.videoFileId)) fail(400, '请选择单个视频来源。');
   const recording = body.recording ? recordingReference(body.recording) : null;
-  const generationId = recording ? null : validId(body.generationId);
-  const generation = recording ? null : getGeneration.get(generationId);
-  if (!recording && (!generation?.source_id || generation.mode !== mode)) fail(409, '请先选择当前模式中已完成的视频。');
+  const videoFileId = body.videoFileId ? validId(body.videoFileId) : null;
+  const generationId = body.generationId ? validId(body.generationId) : null;
+  const generation = generationId ? getGeneration.get(generationId) : null;
+  if (generationId && (!generation?.source_id || generation.mode !== mode)) fail(409, '请先选择当前模式中已完成的视频。');
   if (typeof body.accountId !== 'string' || !/^[1-9]\d{0,18}$/.test(body.accountId)) fail(400, '请选择目标账号。');
   let existing = getPublication.get(id);
   const live = mode === 'live';
@@ -409,7 +465,8 @@ async function createPublication(body, mode, { beforeInsert, awaitingReview = fa
     return recording ? source?.batchId === recording.batchId && source.purpose === recording.purpose && source.revision === recording.revision &&
       Boolean(source.campaign) === campaignSource && Boolean(source.approvalRequired) === recordingApprovalRequired : !source;
   };
-  if (existing && (existing.mode !== mode || existing.generation_id !== generationId || !sameRecording(existing) || existing.account !== body.accountId ||
+  const sameSource = row => row.generation_id === generationId && row.video_file_id === videoFileId && sameRecording(row);
+  if (existing && (existing.mode !== mode || !sameSource(existing) || existing.account !== body.accountId ||
       live && existing.scope !== connection.scope)) fail(409, '该任务编号已用于另一份发布草稿。');
   if (live && generation && generation.scope !== configuration('video').scope) fail(409, '视频密钥已更换，请改回生成这条视频时用的密钥。');
   const account = live ? existing ? JSON.parse(existing.account_snapshot) : (await socialClient(connection).accounts({ id: body.accountId })).accounts[0] :
@@ -424,11 +481,11 @@ async function createPublication(body, mode, { beforeInsert, awaitingReview = fa
   const zone = timezone(body.zone);
   const now = Date.now();
   const planned = body.planned ?? null;
-  const cover = existing?.cover ?? (live || recording ? null : generation.cover);
+  const cover = existing?.cover ?? (live ? null : generation?.cover ?? null);
   if (typeof body.ai !== 'boolean') fail(400, '请选择 AI 生成标记。');
   const ai = Number(body.ai);
   if (existing) {
-    if (existing.mode !== mode || existing.generation_id !== generationId || !sameRecording(existing) || existing.account !== body.accountId ||
+    if (existing.mode !== mode || !sameSource(existing) || existing.account !== body.accountId ||
         live && existing.scope !== connection.scope || existing.title !== title ||
         existing.description !== description || existing.cover !== cover || existing.ai !== ai || existing.zone !== zone ||
         existing.planned !== planned||existing.distribution_options!==storedDistribution) fail(409, '该任务编号已用于另一份发布草稿。');
@@ -448,15 +505,44 @@ async function createPublication(body, mode, { beforeInsert, awaitingReview = fa
       recording.approvalRequired = recordingApprovalRequired;
     }
     recording.cover = ready.exports?.includes('cover') ?? false;
-    const saved = getPublication.get(id);
-    if (saved) return createPublication(body,mode,{beforeInsert,awaitingReview,campaignSource,campaignDistribution,recordingApprovalRequired});
   }
-  beforeInsert?.();
-  database.prepare(`INSERT INTO publication
-    (id, generation_id, account, title, description, cover, ai, planned, zone, status, created, updated, mode, scope, social_workspace, video_scope, account_snapshot, recording_source,distribution_options)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, generationId, account.id, title, description, cover, ai,
-    planned, zone, awaitingReview ? 'awaiting_review' : planned === null ? 'queued' : 'scheduled', now, now, mode, connection.scope ?? null,
-    live ? accountTagScope(mode, connection.appId) : null, generation?.scope ?? null, live ? JSON.stringify(account) : null, recording && JSON.stringify(recording),storedDistribution);
+  if (videoFileId) {
+    if (live) await attachmentPublicationMedia(videoFileId);
+    else await publicationVideoFile(videoFileId);
+    if (planned !== null && planned <= Date.now()) fail(400, '预约时间已到，请重新选择发布时间。');
+  }
+  if ((recording || videoFileId) && getPublication.get(id)) {
+    return createPublication(body,mode,{beforeInsert,awaitingReview,campaignSource,campaignDistribution,recordingApprovalRequired,retryFrom});
+  }
+  const insert = () => {
+    beforeInsert?.();
+    database.prepare(`INSERT INTO publication
+      (id, generation_id, account, title, description, cover, ai, planned, zone, status, created, updated, mode, scope, social_workspace, video_scope, account_snapshot, recording_source,distribution_options,video_file_id,retry_of)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, generationId, account.id, title, description, cover, ai,
+      planned, zone, awaitingReview ? 'awaiting_review' : planned === null ? 'queued' : 'scheduled', now, now, mode, connection.scope ?? null,
+      live ? accountTagScope(mode, connection.appId) : null, generation?.scope ?? null, live ? JSON.stringify(account) : null, recording && JSON.stringify(recording),storedDistribution,videoFileId,retryFrom);
+  };
+  if (!retryFrom) insert();
+  else {
+    database.exec('BEGIN IMMEDIATE');
+    try {
+      const source = getPublication.get(retryFrom);
+      if (!source || !canRepublish(source) || publicationRetryId(source) || live && configuration('social').scope !== connection.scope) {
+        fail(409, '原任务或社媒连接已更新，请刷新后重试。');
+      }
+      if (planned !== null && planned <= Date.now()) fail(400, '预约时间已到，请重新选择发布时间。');
+      insert();
+      const run = database.prepare('SELECT id,spec FROM automation_run WHERE mode=? AND publication_id=?').get(mode, retryFrom);
+      if (run) {
+        const spec = JSON.parse(run.spec);
+        spec.previousPublications = [...(spec.previousPublications ?? []), retryFrom];
+        database.prepare("UPDATE automation_run SET spec=?,publication_id=?,publish_at=?,status='publication',error=NULL,updated=? WHERE id=?")
+          .run(JSON.stringify(spec), id, planned ?? now, now, run.id);
+        if (spec.content?.campaignId) campaignUsage.record(mode, 'distribution', { ...spec.content, runId: run.id }, { publicationId: id }, 'distribution:' + id);
+      }
+      database.exec('COMMIT');
+    } catch (error) { database.exec('ROLLBACK'); throw error; }
+  }
   return publicationView(getPublication.get(id));
 }
 
@@ -604,15 +690,14 @@ async function publicationCover(distribution,fallback) {
   return reference.url;
 }
 
-function recordingStorage() {
-  const config = storageConfiguration();
+function recordingStorage(config = storageConfiguration(), folder = 'recordings') {
   if (config.provider === 'local') {
     const origin = httpsOrigin(config.publicOrigin);
     if (!origin) fail(422, '请先在连接设置为成片配置公网 HTTPS 文件服务，或改用 OSS。');
     return { origin };
   }
   if (!config.accessKeyId || !config.accessKeySecret || !config.bucket || !config.region) fail(422, '请补齐 OSS 密钥、Bucket 和地域。');
-  return { oss: { ...config, endpoint: ossEndpoint(config.endpoint), customDomain: httpsOrigin(config.customDomain), prefix: `${storagePrefix(config.prefix)}/recordings` } };
+  return { oss: { ...config, endpoint: ossEndpoint(config.endpoint), customDomain: httpsOrigin(config.customDomain), prefix: `${storagePrefix(config.prefix)}/${folder}` } };
 }
 
 async function recordingMedia(mode, reference) {
@@ -623,6 +708,21 @@ async function recordingMedia(mode, reference) {
   const [url, cover] = origin ? files.map((_, i) => signedMediaPath(`${access.basePath}/recording-media/${batchId}/${purpose}/${revision}/${i === 0 ? 'video' : 'cover'}`, origin, directory)) :
     (await ossReferenceLinks(oss, files.map(file => ({ ...file, id: `${batchId}-${purpose}-v${revision}`, name: `clip${file.extension}` })))).map(item => item.url);
   return { state: 'completed', url, cover };
+}
+
+async function publicationVideoFile(id) {
+  const file = await getUpload(id);
+  if (!/\.(mp4|mov)$/i.test(file.name)) fail(422, '发布视频附件须为 MP4 或 MOV 文件。');
+  return file;
+}
+
+async function attachmentPublicationMedia(id) {
+  const config = storageConfiguration();
+  if (config.provider !== 'oss') fail(422, '请先在连接设置中配置阿里云 OSS，再发布视频附件。');
+  const file = await publicationVideoFile(id);
+  const { oss } = recordingStorage(config, 'publication-videos');
+  const [reference] = await ossReferenceLinks(oss, [file], { reuse: true });
+  return { state: 'completed', url: reference.url, cover: '' };
 }
 
 function seal(value) {
@@ -652,7 +752,7 @@ function configure(name, body) {
   return settingView(name);
 }
 
-const liveJobs = createLiveJobs(database, configuration, lateWindow, recordingMedia,publicationCover,campaignUsage.publicationResult);
+const liveJobs = createLiveJobs(database, configuration, lateWindow, recordingMedia,publicationCover,campaignUsage.publicationResult,attachmentPublicationMedia);
 let modelCache;
 let imageModelCache;
 
@@ -1446,8 +1546,9 @@ function saveConversation(mode, id, body) {
   for (const draft of drafts) {
     validId(draft?.id);
     validateAttachedFiles(draft.files);
-    if (draft.generationId || draft.recording) {
+    if (draft.generationId || draft.recording || draft.attachment) {
       if (draft.recording) recordingReference(draft.recording);
+      else if (draft.attachment) validateAttachedFiles([draft.attachment]);
       else validId(draft.generationId);
       timezone(draft.zone);
     } else if (!draft.parameters || typeof draft.parameters.model !== 'string' || !Array.isArray(draft.links)) fail(400, '无法保存视频生成草稿。');
@@ -1473,6 +1574,14 @@ async function api(request, path, searchParams) {
   const conversation = path.match(/^\/api\/conversations\/([a-f\d-]+)$/i);
   const positioning = path.match(/^\/api\/accounts\/([1-9]\d{0,18})\/positioning$/);
   if (method === 'GET') {
+    if (path === '/api/assets/files') return uploadAssets.list(searchParams);
+    if (path.startsWith('/api/assets/files/')) {
+      const id = validId(path.split('/').at(-1));
+      const item = uploadAssets.detail(id, mode);
+      if (!item) fail(404, '找不到这项上传记录。');
+      const available = await getUpload(id).then(() => true, () => false);
+      return { ...item, available };
+    }
     if(path==='/api/campaigns/usage'){
       const projectId=searchParams.get('projectId');
       if(projectId)contentOperations.project(mode,validId(projectId));
@@ -1603,11 +1712,17 @@ async function api(request, path, searchParams) {
       return generationView(await liveJobs.refreshVideo(row), mode);
     }
     if (path === '/api/copywriting' && mode === 'live') {
+      if (body.videoFileId) {
+        const file = await publicationVideoFile(body.videoFileId);
+        return understand(configuration('ai'), '根据这个文件名撰写作品标题和说明，不猜测视频内容：' + file.name, [], true);
+      }
       const row = getGeneration.get(validId(body.generationId));
       const view = generationView(row, mode);
       return understand(configuration('ai'), view.parameters.prompt, [], true);
     }
     if (path === '/api/publications') return createPublication(body, mode);
+    const retry = path.match(/^\/api\/publications\/([a-f\d-]+)\/retry$/i);
+    if (retry) return retryPublication(validId(retry[1]), mode, body);
     const cancel = path.match(/^\/api\/publications\/([a-f\d-]+)\/cancel$/i);
     if (cancel) {
       const id = validId(cancel[1]);

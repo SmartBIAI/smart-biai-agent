@@ -3,7 +3,7 @@ import { interpret } from './mock.mjs';
 // Offline mode exercises the same tools and confirmation flow without calling an AI service.
 // Semantic planning in live mode is provided by DeepSeek/Doubao, not this simulation adapter.
 export function mockAgentPlanner(message, command) {
-  return async ({ observations }) => {
+  return async ({ context, observations }) => {
     if (observations.length) {
       const last = observations.at(-1);
       if (last.ok && last.tool === 'prepare_automation') {
@@ -21,6 +21,10 @@ export function mockAgentPlanner(message, command) {
     }
     if (command) return {calls:[command]};
     const intent = interpret(message);
+    const videos = context?.currentFiles?.filter(file => file.type === 'video' && /\.(mp4|mov)$/i.test(file.name)) ?? [];
+    if (intent.publish && !intent.generate && videos.length === 1) return { calls: [{ tool: 'prepare_publication',
+      arguments: { source: { kind: 'attachment', id: videos[0].id },
+        changes: { ...(intent.targetId ? { accountId: intent.targetId } : {}), ...(intent.title ? { title: intent.title } : {}) } } }] };
     if (intent.generate || intent.generateImage) return {calls:[{tool:'prepare_generation',arguments:{kind:intent.generateImage?'image':'video',changes:{prompt:message,...(intent.model?{model:intent.model}:{}),...(intent.generateImage?{n:intent.n}: {ratio:intent.ratio,duration:intent.duration})}}}]};
     if (intent.query) return {calls:[{tool:'list_accounts',arguments:{...(intent.targetId?{id:intent.targetId}:{}),...(intent.platform?{platform:intent.platform}:{}),...(intent.country?{country:intent.country}:{})}}]};
     if (intent.imageQuery || intent.taskQuery) return {calls:[{tool:'list_tasks',arguments:{kind:intent.imageQuery?'image':'publication',scope:'workspace'}}]};

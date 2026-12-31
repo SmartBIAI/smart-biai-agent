@@ -8,7 +8,7 @@ export function migrateLive(database) {
     attempts: 'INTEGER NOT NULL DEFAULT 0', error: 'TEXT', upstream_status: 'TEXT' };
   for (const [name, columns] of Object.entries({
     generation: { ...common, state: 'TEXT', payload: 'TEXT', link_expires: 'INTEGER' },
-    publication: { ...common, payload: 'TEXT', account_snapshot: 'TEXT', video_scope: 'TEXT', social_workspace: 'TEXT', recording_source: 'TEXT',distribution_options:'TEXT',review_note:'TEXT' }
+    publication: { ...common, payload: 'TEXT', account_snapshot: 'TEXT', video_scope: 'TEXT', social_workspace: 'TEXT', recording_source: 'TEXT',distribution_options:'TEXT',review_note:'TEXT',video_file_id:'TEXT',retry_of:'TEXT' }
   })) {
     const existing = new Set(database.prepare(`PRAGMA table_info(${name})`).all().map(column => column.name));
     for (const [field, type] of Object.entries(columns)) {
@@ -31,7 +31,8 @@ export function migrateLive(database) {
     id TEXT PRIMARY KEY, scope TEXT NOT NULL, parameters TEXT NOT NULL, payload TEXT NOT NULL, credits INTEGER NOT NULL, expires INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS idx_generation_poll ON generation(mode, poll_at);
-  CREATE INDEX IF NOT EXISTS idx_publication_poll ON publication(mode, poll_at);`);
+  CREATE INDEX IF NOT EXISTS idx_publication_poll ON publication(mode, poll_at);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_publication_retry ON publication(retry_of) WHERE retry_of IS NOT NULL;`);
 }
 
 function timestamp(value) {
@@ -40,7 +41,7 @@ function timestamp(value) {
   return null;
 }
 
-export function createLiveJobs(database, configuration, lateWindow, recordingMedia, publicationCover=(_options,fallback)=>fallback, result) {
+export function createLiveJobs(database, configuration, lateWindow, recordingMedia, publicationCover=(_options,fallback)=>fallback, result, attachmentMedia) {
   const getVideo = database.prepare('SELECT * FROM generation WHERE id = ?');
   const getPublication = database.prepare('SELECT * FROM publication WHERE id = ?');
   const refreshes = new Map();
@@ -152,14 +153,15 @@ export function createLiveJobs(database, configuration, lateWindow, recordingMed
       if (!row.payload) {
         if (row.planned && Date.now() - row.planned > lateWindow) { savePublication(row, 'missed'); return; }
         const recording = row.recording_source && JSON.parse(row.recording_source);
-        const video = recording ? null : getVideo.get(row.generation_id);
-        if (!recording && (!video || !matches(configuration('video'), row.video_scope) || video.scope !== row.video_scope)) {
+        const uploaded = row.video_file_id;
+        const video = recording || uploaded ? null : getVideo.get(row.generation_id);
+        if (!recording && !uploaded && (!video || !matches(configuration('video'), row.video_scope) || video.scope !== row.video_scope)) {
           savePublication(row, row.status, Date.now() + minute, '视频密钥已更换，改回原密钥后才会继续处理。');
           return;
         }
         const { accounts } = await client.accounts({ id: row.account });
         if (!accounts[0]?.canPublish) { savePublication(row, 'failed', 0, '该账号当前无法发布，请检查授权状态和有效期。'); return; }
-        const fresh = recording ? await recordingMedia(row.mode, recording) : await refreshVideo(video);
+        const fresh = recording ? await recordingMedia(row.mode, recording) : uploaded ? await attachmentMedia(uploaded) : await refreshVideo(video);
         if (row.planned && Date.now() - row.planned > lateWindow) { savePublication(row, 'missed'); return; }
         if (fresh.state !== 'completed' || !fresh.url || fresh.expires && fresh.expires <= Date.now() ||
             fresh.link_expires && fresh.link_expires <= Date.now()) {

@@ -117,7 +117,7 @@ export function verifyLocalMedia(url, directory) {
   return Boolean(key && timingSafeEqual(Buffer.from(sig, 'hex'), Buffer.from(signature(key, url.pathname, expires), 'hex')));
 }
 
-export async function ossReferenceLinks(config, files) {
+export async function ossReferenceLinks(config, files, { reuse = false } = {}) {
   const { default: OSS } = await import('ali-oss').catch(() => { throw invalid('请先运行 npm ci 安装 OSS 支持。'); });
   const options = {
     region: normalizeOssRegion(config.region), bucket: config.bucket,
@@ -132,12 +132,23 @@ export async function ossReferenceLinks(config, files) {
     const name = `${config.prefix}/${file.id}${ext}`;
     const [type, mime] = mediaTypes[ext];
     try {
-      try {
-        await uploader.put(name, file.path, { headers: { 'Content-Type': mime, 'x-oss-forbid-overwrite': 'true' } });
-      } catch (error) {
-        if (error.code !== 'FileAlreadyExists' && error.status !== 409) throw error;
-        const existing = await uploader.head(name);
-        if (Number(existing.res.headers['content-length']) !== file.size) throw error;
+      let present = false;
+      if (reuse) {
+        const existing = await uploader.head(name).catch(error => {
+          if (error.status !== 404) throw error;
+          return null;
+        });
+        if (existing && Number(existing.res.headers['content-length']) !== file.size) throw invalid('OSS 中的原片大小与附件不一致。');
+        present = Boolean(existing);
+      }
+      if (!present) {
+        try {
+          await uploader.put(name, file.path, { headers: { 'Content-Type': mime, 'x-oss-forbid-overwrite': 'true' } });
+        } catch (error) {
+          if (error.code !== 'FileAlreadyExists' && error.status !== 409) throw error;
+          const existing = await uploader.head(name);
+          if (Number(existing.res.headers['content-length']) !== file.size) throw error;
+        }
       }
       const url = await publicClient.signatureUrlV4('GET', ttlSeconds, { headers: {} }, name);
       links.push({ type, url });

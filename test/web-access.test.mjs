@@ -149,11 +149,14 @@ test('subpath login serves assets, authorizes cookies and logs out without a bro
   assert.match(await workbench.text(), /href="\.\/tutorial\.html"/);
   assert.equal((await fetch(`${url}/workbench.css`, { headers: auth })).status, 200);
   const fixture = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+  const uploadConversationId = crypto.randomUUID();
   const upload = await fetch(`${url}/api/files`, {
-    method: 'POST', headers: { ...auth, Origin: origin, 'X-File-Name': 'fixture.mp4', 'Content-Type': 'application/octet-stream' }, body: fixture
+    method: 'POST', headers: { ...auth, Origin: origin, 'X-File-Name': 'fixture.mp4', 'Content-Type': 'application/octet-stream',
+      'X-BIAI-Upload-Source': 'conversation', 'X-BIAI-Upload-Context': uploadConversationId }, body: fixture
   });
   assert.equal(upload.status, 201);
-  const mediaUrl = `${url}/api/files/${(await upload.json()).id}`;
+  const uploaded = await upload.json();
+  const mediaUrl = `${url}/api/files/${uploaded.id}`;
   assert.equal((await fetch(mediaUrl + '/preview')).status, 401);
   const videoHead = await fetch(mediaUrl + '/preview', { method: 'HEAD', headers: auth });
   assert.equal(videoHead.status, 200);
@@ -194,6 +197,27 @@ test('subpath login serves assets, authorizes cookies and logs out without a bro
     return result;
   };
   const utc = offset => new Date(Date.now() + offset * 60_000).toISOString().slice(0, 16);
+  await api(`conversations/${uploadConversationId}`, { revision: 0, chat: [{ type: 'user', text: '上传原片', files: [uploaded] }], drafts: [] });
+  const uploadedList = await api('assets/files?type=video&source=conversation&q=fixture');
+  assert.equal(uploadedList.items[0].id, uploaded.id);
+  assert.equal(uploadedList.items[0].type, 'video');
+  assert.equal(uploadedList.items[0].source, 'conversation');
+  assert.ok(uploadedList.items[0].created);
+  assert.equal((await api('assets/files?type=document')).items.length, 0);
+  const publishUpload = { id: crypto.randomUUID(), videoFileId: uploaded.id, accountId: '101', title: '上传原片发布', zone: 'UTC', ai: false };
+  await api('publications', { ...publishUpload, accountId: '103' }, 400);
+  await api('publications', { ...publishUpload, videoFileId: avifId }, 422);
+  const uploadedTask = await api('publications', publishUpload);
+  assert.equal(uploadedTask.attachment.id, uploaded.id);
+  assert.equal(uploadedTask.coverUrl, null);
+  assert.equal((await api('publications', publishUpload)).id, uploadedTask.id);
+  assert.equal((await api('publications')).find(item => item.id === uploadedTask.id).status, 'publishing');
+  const detail = await api(`assets/files/${uploaded.id}`);
+  assert.equal(detail.available, true);
+  assert.ok(detail.relations.some(item => item.kind === 'conversation' && item.id === uploadConversationId));
+  assert.ok(detail.relations.some(item => item.kind === 'tasks' && item.id === uploadedTask.id));
+  const scheduledUpload = await api('publications', { ...publishUpload, id: crypto.randomUUID(), planned: Date.now() + 35 * 3_600_000 });
+  assert.equal(scheduledUpload.status, 'scheduled');
   const model = boot.models[0];
   const rule = await api('automation/save', { name: '审核后发布', zone: 'UTC', startsAt: utc(5), frequency: 'once',
     policy: 'review', publishAt: utc(15).slice(11), accountId: boot.accounts[0].id, title: '产品视频', maxCredits: 1000,
@@ -370,6 +394,34 @@ test('subpath login serves assets, authorizes cookies and logs out without a bro
   assert.notEqual(retried.runs.find(run=>run.id===retryId).status,'failed');
   assert.equal(retried.runs.find(run=>run.id===unknownId).status,'unknown');
   assert.equal((await confirmOperation(retry)).record.revision,retried.revision);
+  const retryDb = new DatabaseSync(join(directory, 'workbench.sqlite'));
+  try {
+    retryDb.prepare("UPDATE publication SET status='unknown' WHERE id=?").run(scheduledUpload.id);
+    retryDb.prepare("UPDATE publication SET status='failed',source_id=NULL,submitted=NULL,payload=NULL WHERE id=?").run(uploadedTask.id);
+    retryDb.prepare("UPDATE publication SET status='failed',source_id='confirmed-upstream-failure',upstream_status='40' WHERE id=?").run(publication.id);
+  } finally { retryDb.close(); }
+  await api(`publications/${scheduledUpload.id}/retry`, { planned: null, zone: 'UTC' }, 409);
+  const [immediateRetry, duplicateRetry] = await Promise.all(Array.from({ length: 2 }, () =>
+    api(`publications/${uploadedTask.id}/retry`, { planned: null, zone: 'UTC' })));
+  assert.equal(immediateRetry.id, duplicateRetry.id);
+  assert.equal(immediateRetry.retryOf, uploadedTask.id);
+  assert.equal(immediateRetry.attachment.id, uploadedTask.attachment.id);
+  assert.equal(immediateRetry.planned, null);
+  const oldTask = (await api('publications')).find(task => task.id === uploadedTask.id);
+  assert.equal(oldTask.status, 'failed');
+  assert.equal(oldTask.canRepublish, false);
+  assert.equal(oldTask.retryId, immediateRetry.id);
+  const retryPath = `publications/${publication.id}/retry`;
+  await api(retryPath, { planned: Date.now() - 1000, zone: 'UTC' }, 400);
+  const newTime = Date.now() + 1800_000;
+  const newSchedule = await api(retryPath, { planned: newTime, zone: 'UTC' });
+  assert.equal(newSchedule.status, 'scheduled');
+  assert.equal(newSchedule.planned, newTime);
+  assert.equal(newSchedule.title, publication.title);
+  assert.equal(newSchedule.generationId, publication.generationId);
+  const linkedRun = await api(runPath);
+  assert.equal(linkedRun.publicationId, newSchedule.id);
+  await api(retryPath, { planned: newTime + 60_000, zone: 'UTC' }, 409);
   assert.equal((await fetch(`${url}/api/projects`,{headers:{...auth,'X-BIAI-Mode':'live'}}).then(r=>r.json())).length,0);
   const basic = { Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}` };
   assert.equal((await fetch(`${url}/api/bootstrap`, { headers: basic })).status, 200);

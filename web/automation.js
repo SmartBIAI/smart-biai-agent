@@ -364,7 +364,7 @@ export function createAutomationControls({ document, main, context, request, not
     busy=true;
     try{
       if(file.size>10*1024*1024)throw Error('封面最多 10 MB。');
-      const result=await upload(file);
+      const result=await upload(file,'media','automation-cover',dialogData.id);
       dialogData.coverFileId=result.id;
       field.form.elements.coverMode.value='custom';
       field.form.querySelector('[data-cover-name]').textContent=result.name;
